@@ -17,7 +17,7 @@ static uint32_t rebootAt = 0;
 static bool updateOk = false;
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.2.0"
 #endif
 
 // HTTP basic auth over the whole UI once an admin password is set
@@ -262,6 +262,60 @@ void begin() {
     sendJson(r, 200, "{\"ok\":true}");
   });
 
+  // UART link test: line level + what comes back after pressing Enter (Enter is skipped
+  // in maintenance mode, where U-Boot would repeat the last command)
+  server.on("/api/linktest", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    auto* j = new Job();
+    j->raw = [j](HardwareSerial& U) {
+      bool driven = Console::lineProbe();
+      while (U.read() >= 0) {
+      }
+      bool poked = !Console::rawMode();
+      if (poked) U.print("\r");
+      String got;
+      int n = 0;
+      uint32_t t = millis();
+      while (millis() - t < 1500) {
+        int c = U.read();
+        if (c < 0) {
+          vTaskDelay(2);
+          continue;
+        }
+        n++;
+        if (got.length() < 300) got += (char)c;
+      }
+      j->out = String("{\"ok\":true,\"driven\":") + (driven ? "true" : "false") + ",\"poked\":" +
+               (poked ? "true" : "false") + ",\"bytes\":" + n + ",\"sample\":\"" + jsonEscape(got) + "\"}";
+    };
+    AsyncWebServerRequestPtr ptr = r->pause();
+    j->done = [ptr](Job* job) {
+      if (auto rq = ptr.lock()) sendJson(rq.get(), 200, job->out.length() ? job->out : "{\"ok\":false}");
+    };
+    String why;
+    if (!Console::submit(j, &why)) {
+      delete j;
+      if (auto rq = ptr.lock()) sendJson(rq.get(), 503, "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
+    }
+  });
+
+  // settings backup (includes passwords: it's behind the admin login). Re-import by
+  // posting the same fields to /api/settings, which the Setup page does for you.
+  server.on("/api/settings/export", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    String s = "{\"ssid\":\"" + jsonEscape(cfg.ssid) + "\",\"wifiPass\":\"" + jsonEscape(cfg.wifiPass) +
+               "\",\"hostname\":\"" + jsonEscape(cfg.hostname) + "\",\"adminUser\":\"" + jsonEscape(cfg.adminUser) +
+               "\",\"adminPass\":\"" + jsonEscape(cfg.adminPass) + "\",\"apPass\":\"" + jsonEscape(cfg.apPass) +
+               "\",\"onuUser\":\"" + jsonEscape(cfg.onuUser) + "\",\"onuPass\":\"" + jsonEscape(cfg.onuPass) +
+               "\",\"baud\":\"" + String(cfg.baud) + "\",\"rxPin\":\"" + String(cfg.rxPin) + "\",\"txPin\":\"" +
+               String(cfg.txPin) + "\",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") +
+               ",\"quietKernel\":" + (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" +
+               (cfg.luciCache ? "true" : "false") + ",\"fw\":\"" FW_VERSION "\"}";
+    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", s);
+    resp->addHeader("Content-Disposition", "attachment; filename=\"openwrt-remote-settings.json\"");
+    r->send(resp);
+  });
+
   server.on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
     rebootAt = millis() + 800;
@@ -293,8 +347,9 @@ void begin() {
       [](AsyncWebServerRequest* r) {
         if (!checkAuth(r)) return;
         bool ok = updateOk && !Update.hasError();
-        sendJson(r, ok ? 200 : 500,
-                 ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"" + jsonEscape(Update.errorString()) + "\"}");
+        String err = Update.isRunning() || Update.hasError() ? String(Update.errorString())
+                                                             : String("not an app image: upload .pio/build/esp32c3/firmware.bin");
+        sendJson(r, ok ? 200 : 500, ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"" + jsonEscape(err) + "\"}");
         if (ok) rebootAt = millis() + 1500;
       },
       [](AsyncWebServerRequest* r, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
@@ -302,6 +357,12 @@ void begin() {
         if (index == 0) {
           updateOk = false;
           Serial.printf("[ota] %s\n", filename.c_str());
+          // firmware.factory.bin / bootloader images would not boot from an app slot
+          if (filename.indexOf("factory") >= 0 || filename.indexOf("bootloader") >= 0 ||
+              filename.indexOf("partitions") >= 0 || len < 1 || data[0] != 0xE9) {
+            Serial.println("[ota] rejected: not an app image (use firmware.bin)");
+            return;
+          }
           if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) Update.printError(Serial);
         }
         if (Update.isRunning() && Update.write(data, len) != len) Update.printError(Serial);

@@ -4,6 +4,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/stream_buffer.h>
+#include <driver/gpio.h>
 
 // ---------------------------------------------------------------------------
 // Helper script installed into the ONU's /tmp (RAM) on every new session.
@@ -124,6 +125,66 @@ static volatile uint32_t catchUntil = 0;
 static uint32_t nextId = 1;
 
 static const int QLEN = 24;
+
+// ---- UART link detection ----------------------------------------------------
+// An idle UART line is driven HIGH by the sender. With the RX pin briefly switched to
+// pull-down, a connected (and powered) ONU keeps it high; an open wire falls low.
+static volatile bool lineDriven = true;
+static volatile bool linePlugChecked = false;
+static uint32_t lastLineCheck = 0;
+static uint32_t nextPoke = 4000;
+static volatile uint8_t garbledPct = 0;
+static uint16_t gTotal = 0, gBad = 0;
+
+static bool probeLine() {
+  gpio_num_t p = (gpio_num_t)cfg.rxPin;
+  gpio_pullup_dis(p);
+  gpio_pulldown_en(p);
+  delayMicroseconds(200);
+  int high = 0;
+  for (int i = 0; i < 24; i++) {
+    high += gpio_get_level(p);
+    delayMicroseconds(15);
+  }
+  gpio_pulldown_dis(p);
+  gpio_pullup_en(p);
+  return high >= 2;
+}
+
+static void updateLine(bool force) {
+  if (!force && millis() - lastLineCheck < 2000) return;
+  lastLineCheck = millis();
+  linePlugChecked = true;
+  if (lastRx && millis() - lastRx < 1500) {  // data is flowing: obviously connected
+    lineDriven = true;
+    return;
+  }
+  bool d = probeLine();
+  if (!d) {
+    // pulling an open line low looks like a break: drop the junk it produced
+    vTaskDelay(pdMS_TO_TICKS(2));
+    while (U.read() >= 0) {
+    }
+  }
+  lineDriven = d;
+}
+
+// rough "is this text?" meter: lots of control/high bytes means wrong baud rate
+static void noteByte(uint8_t c) {
+  bool bad = (c < 0x20 && c != '\r' && c != '\n' && c != '\t' && c != 0x1b && c != 0x08 && c != 0x07) || c >= 0x80;
+  gTotal++;
+  if (bad) gBad++;
+  if (gTotal >= 256) {
+    garbledPct = gBad * 100 / gTotal;
+    gTotal = gBad = 0;
+  }
+}
+
+static const char* linkState() {
+  if (linePlugChecked && !lineDriven) return "unplugged";
+  if (lastRx && millis() - lastRx < 180000) return garbledPct > 30 ? "garbled" : "alive";
+  return "silent";
+}
 
 // rolling tail of received characters, for prompt matching
 static char tail[512];
@@ -302,6 +363,12 @@ static bool initSession(String& err) {
 }
 
 static bool ensureShell(String& err) {
+  updateLine(true);
+  if (!lineDriven) {
+    err = "ONU not connected: no signal on RX GPIO" + String(cfg.rxPin) + " (unplugged, ONU off, or TX/RX swapped)";
+    stateStr = "unplugged";
+    return false;
+  }
   if ((int32_t)(quietUntil - millis()) > 0) {
     err = "ONU is booting, try again shortly";
     stateStr = "booting";
@@ -462,7 +529,9 @@ static void consoleTask(void*) {
       int c = U.read();
       if (c < 0) break;
       idle = false;
+      if (c == 0) continue;  // break/framing junk
       lastRx = millis();
+      noteByte((uint8_t)c);
       obuf[olen++] = (uint8_t)c;
       tailPush((char)c);
       if (catching) continue;
@@ -523,7 +592,23 @@ static void consoleTask(void*) {
       idle = false;
       U.write(ibuf, m);
     }
-    if (idle) vTaskDelay(pdMS_TO_TICKS(4));
+    if (idle) {
+      updateLine(false);
+      if (!lineDriven) {
+        stateStr = "unplugged";
+      } else if (!strcmp(stateStr, "unplugged")) {
+        stateStr = "unknown";
+      }
+      // nothing heard for a while: press Enter once to see if anyone's there
+      // (never in maintenance mode: Enter repeats the last command in U-Boot)
+      if (lineDriven && !rawOn && !catching && (int32_t)(millis() - nextPoke) > 0 &&
+          (int32_t)(quietUntil - millis()) <= 0 && (!termClients || termClients() == 0) &&
+          (!lastRx || millis() - lastRx > 120000)) {
+        U.print("\r");
+      }
+      if ((int32_t)(millis() - nextPoke) > 0) nextPoke = millis() + 120000;
+      vTaskDelay(pdMS_TO_TICKS(4));
+    }
   }
 }
 
@@ -585,6 +670,11 @@ void setTermOutput(std::function<void(const uint8_t*, size_t)> out, std::functio
 
 bool helperB64() { return b64Mode; }
 
+bool lineProbe() {
+  updateLine(true);
+  return lineDriven;
+}
+
 void forceRelogin() { wantRelogin = true; }
 
 void setRawMode(bool on) {
@@ -633,6 +723,12 @@ String statusJson() {
   s += jobsFailed;
   s += ",\"lastRxAgo\":";
   s += lastRx ? (millis() - lastRx) : -1;
+  s += ",\"link\":\"";
+  s += linkState();
+  s += "\",\"garbled\":";
+  s += garbledPct;
+  s += ",\"rxPin\":";
+  s += cfg.rxPin;
   s += ",\"raw\":";
   s += rawOn ? "true" : "false";
   s += ",\"catching\":";

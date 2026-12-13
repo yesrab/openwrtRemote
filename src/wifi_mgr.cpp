@@ -43,6 +43,7 @@ static void startMdns() {
   if (mdnsOn) return;
   if (MDNS.begin(cfg.hostname.c_str())) {
     MDNS.addService("http", "tcp", 80);
+    MDNS.addService("arduino", "tcp", 3232);
     mdnsOn = true;
   }
 }

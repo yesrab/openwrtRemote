@@ -3,6 +3,7 @@
 // Gives a web dashboard (PON, LAN1/LAN2), a web terminal, and LuCI tunnelled over the UART.
 
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <LittleFS.h>
 #include "console.h"
 #include "settings.h"
@@ -28,6 +29,24 @@ static void checkResetButton() {
   }
 }
 
+// OTA from PlatformIO over Wi-Fi: pio run -e ota -t upload
+// Only the app slot is rewritten: Wi-Fi, passwords and all settings (NVS) are kept.
+static void otaLoop() {
+  static bool started = false;
+  if (!started && WifiMgr::staConnected()) {
+    ArduinoOTA.setHostname(cfg.hostname.c_str());
+    ArduinoOTA.setMdnsEnabled(false);  // WifiMgr already runs mDNS
+    if (cfg.adminPass.length()) ArduinoOTA.setPassword(cfg.adminPass.c_str());
+    ArduinoOTA.onStart([]() { Serial.println("[ota] start"); });
+    ArduinoOTA.onEnd([]() { Serial.println("[ota] done, rebooting"); });
+    ArduinoOTA.onError([](ota_error_t e) { Serial.printf("[ota] error %u\n", e); });
+    ArduinoOTA.begin();
+    started = true;
+    Serial.println("[ota] ArduinoOTA ready on port 3232");
+  }
+  if (started) ArduinoOTA.handle();
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);
@@ -50,6 +69,7 @@ void loop() {
   WifiMgr::loop();
   Console::loopTick();
   Web::loop();
+  otaLoop();
   checkResetButton();
   delay(2);
 }

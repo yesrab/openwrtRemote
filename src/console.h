@@ -45,5 +45,7 @@ bool rawMode();
 void catchUboot(bool reboot);
 void cancelCatch();
 bool helperB64();
+// only from inside a raw job (console task): re-checks the RX line, true if something drives it
+bool lineProbe();
 void forceRelogin();
 }  // namespace Console

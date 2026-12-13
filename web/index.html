@@ -147,6 +147,7 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
   <span class="grow"></span>
   <div class="leds">
     <div class="led"><span id="lPon"></span><b id="tPon">pon</b></div>
+    <div class="led" title="uart link to the onu"><span id="lLink"></span><b id="tLink">uart</b></div>
     <div class="led"><span id="lCon"></span><b id="tCon">console</b></div>
     <div class="led"><span id="lWifi"></span><b id="tWifi">wifi</b></div>
   </div>
@@ -162,6 +163,7 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
   <button class="key" data-t="tools"><em>08</em>tools</button>
   <button class="key" data-t="setup"><em>09</em>setup</button>
 </nav>
+<div class="banner" id="linkBanner" style="background:#ffd9cf">onu not detected on the uart: <span id="linkWhy"></span><span class="grow"></span><button class="key sm bk" onclick="showTab('setup')">check</button></div>
 <div class="banner" id="maintBanner">maintenance mode on: automatic console use is paused <span class="grow"></span><button class="key sm bk" id="maintOff">exit</button></div>
 <main>
 
@@ -406,6 +408,10 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
       </div>
       <label class="chk"><input type="checkbox" name="quietKernel" id="sQuiet">silence kernel log on console</label>
       <label class="chk"><input type="checkbox" name="luciCache" id="sCache">cache luci static files</label>
+      <div class="mh" style="margin-top:14px"><span class="n">↯</span><span class="t">uart link</span><span class="m" id="linkState">?</span></div>
+      <div class="kv" id="linkKv"></div>
+      <div class="row"><button type="button" class="key sm bk" id="linkTest">test link</button></div>
+      <pre id="linkOut" style="display:none"></pre>
     </div>
   </div>
   <div class="row"><button class="key or" id="saveBtn">save</button><span class="lbl" id="saveState"></span></div>
@@ -415,6 +421,9 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
       <div class="mh"><span class="n">04</span><span class="t">this remote</span></div>
       <div class="kv" id="espInfo"></div>
       <div class="row"><button class="key" id="espReboot">restart</button><button class="key rd" id="espReset">factory reset</button></div>
+      <div class="row"><a class="key sm" href="/api/settings/export">export settings</a>
+        <label class="key sm" style="cursor:pointer">import settings<input type="file" id="setImport" accept=".json" style="display:none"></label></div>
+      <div class="hint">Firmware updates (here or <code>pio run -e ota -t upload</code>) keep all settings. The export is only needed after a full flash erase. It contains your passwords.</div>
     </div>
     <div class="mod c6">
       <div class="mh"><span class="n">05</span><span class="t">firmware update</span><span class="m">ota</span></div>
@@ -517,6 +526,20 @@ async function pollInfo() {
   led('#lWifi', r.wifi.sta ? 'g' : r.wifi.ap ? 'o' : 'r');
   $('#tWifi').textContent = r.wifi.sta ? `${r.wifi.ssid} ${r.wifi.rssi}dBm` : r.wifi.ap ? 'ap ' + r.wifi.apName : 'offline';
   $('#maintBanner').classList.toggle('on', !!c.raw);
+  const LINK = { alive: ['g', 'uart ok'], silent: ['y', 'uart silent'], garbled: ['o', 'uart garbled'], unplugged: ['r', 'uart unplugged'] };
+  const L = LINK[c.link] || ['', 'uart ?'];
+  led('#lLink', L[0]); $('#tLink').textContent = L[1];
+  $('#linkBanner').classList.toggle('on', c.link === 'unplugged');
+  $('#linkWhy').textContent = `no signal on rx gpio${c.rxPin}: cable unplugged, onu powered off, or tx/rx swapped`;
+  const why = {
+    alive: 'receiving data from the onu',
+    silent: 'line is driven but nothing heard: check tx/rx are not swapped, then press test link',
+    garbled: `${c.garbled}% unreadable bytes: wrong baud rate? (vsol default 115200)`,
+    unplugged: 'rx line floats low: check gnd + onu tx → esp rx, and that the onu is on'
+  }[c.link] || '';
+  $('#linkState').textContent = c.link || '?';
+  kv('#linkKv', [['state', `<span class="${c.link === 'alive' ? 'ok' : c.link === 'unplugged' ? 'bad' : 'warn'}">${esc(c.link)}</span>`, true],
+    ['last rx', c.lastRxAgo < 0 ? 'never' : dur(c.lastRxAgo / 1000) + ' ago'], ['hint', why]]);
   $('#maintState').textContent = c.raw ? 'on' : 'off';
   $('#catchState').textContent = c.catching ? 'armed · watching' : 'idle';
 }
@@ -862,6 +885,28 @@ $('#onuRelogin').onclick = async () => { await api('/api/relogin', {}); toast('w
 $('#onuReboot').onclick = async () => { if (!confirm('Reboot the ONU? Fibre traffic stops for about 2 minutes.')) return; sh('reboot', { timeout: 5 }); toast('reboot sent'); };
 
 // ---------- 09 setup ----------
+$('#linkTest').onclick = e => busy(e.target, async () => {
+  const r = await api('/api/linktest', {});
+  const o = $('#linkOut'); o.style.display = 'block';
+  if (!r.ok) { o.textContent = 'error: ' + r.err; return; }
+  const verdict = !r.driven ? 'NO SIGNAL: rx line is not driven (unplugged / onu off / tx-rx swapped)'
+    : r.bytes ? `OK: ${r.bytes} bytes came back` : r.poked ? 'line driven but no answer to Enter: tx/rx swapped or onu still booting?' : 'line driven (maintenance mode: Enter not sent)';
+  o.textContent = verdict + (r.sample ? '\n\n' + r.sample.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '') : '');
+  pollInfo();
+});
+$('#setImport').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  let o; try { o = JSON.parse(await f.text()); } catch (x) { toast('not a settings file', 1); return; }
+  if (!confirm('Import settings from ' + f.name + '? The remote restarts if Wi-Fi or UART settings change.')) return;
+  const d = { flags: '1' };
+  for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
+  for (const k of ['lowTxPower','quietKernel','luciCache']) if (o[k]) d[k] = '1';
+  if (!o.adminPass) d.adminPassClear = '1';
+  if (!o.onuPass) d.onuPassClear = '1';
+  const r = await api('/api/settings', d);
+  toast(r.ok ? (r.reboot ? 'imported · restarting' : 'imported') : 'import failed · ' + r.err, !r.ok);
+  e.target.value = '';
+};
 function fillSetup() {
   const c = info.cfg; if (!c) return;
   $('#sSsid').value = c.ssid; $('#sHost').value = c.hostname; $('#sAU').value = c.adminUser; $('#sOU').value = c.onuUser;

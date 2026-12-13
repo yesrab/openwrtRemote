@@ -89,8 +89,20 @@ pio device monitor       # debug log over USB (115200)
 ```
 
 If uploading fails: hold **BOOT**, tap **RESET**, release BOOT, then upload again.
-Later updates can be done over Wi-Fi in **Setup → Firmware update** with
-`.pio/build/esp32c3/firmware.bin`.
+
+### Updates over Wi-Fi (settings are kept)
+
+All settings (Wi-Fi, passwords, ONU login, pins) live in the NVS partition. An update only rewrites
+the inactive app slot and then switches to it, so nothing is lost. If the new image fails to
+validate, the old one keeps running.
+
+* **From the browser:** Setup → Firmware update, then pick `.pio/build/esp32c3/firmware.bin`.
+  `firmware.factory.bin` is refused, because it is meant for USB flashing at address 0.
+* **From PlatformIO:** set your web UI password in `--auth=` under `[env:ota]` in `platformio.ini`.
+  If `openwrt-remote.local` doesn't resolve on your PC, set `upload_port` to the remote's IP. Then
+  run `pio run -e ota -t upload`.
+* A normal USB upload (`pio run -t upload`) keeps settings too. Only **Erase Flash** wipes them. For
+  that case, use **Setup → export settings** and **import settings** afterwards.
 
 The web UI is in `web/index.html`. A build step gzips it into `src/web_ui.h` automatically.
 
@@ -117,6 +129,15 @@ If the Wi-Fi is unreachable for 60 s, the setup AP comes back. It keeps trying y
   That option is on by default (Setup → *Reduced TX power*). Turn it off if the signal is too weak.
 
 ## Notes and troubleshooting
+
+* **UART link detection:** the header LED **uart** shows one of four states:
+  * `ok`: data is coming from the ONU.
+  * `silent`: the line is driven but nothing has been heard. TX/RX may be swapped, or the ONU is
+    idle; **test link** presses Enter and shows the answer.
+  * `garbled`: many unreadable bytes, so probably the wrong baud rate.
+  * `unplugged`: no signal on RX. When idle, the remote briefly switches its RX pin to pull-down.
+    A connected, powered ONU keeps its TX line high, while an open wire falls low. Jobs fail
+    immediately with a clear message instead of timing out.
 
 * **Console state "no response":** check the wiring (TX↔RX swapped?), the baud rate, and that
   nothing else is attached to the console.
