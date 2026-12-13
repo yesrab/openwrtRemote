@@ -124,6 +124,27 @@ static void storeBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_
   if (r->_tempObject && index + len <= total) memcpy((uint8_t*)r->_tempObject + index, data, len);
 }
 
+// favicon: a tiny grey device with a black display, an orange key and a status LED
+static const char FAVICON_SVG[] PROGMEM =
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>"
+    "<rect x='4' y='2' width='56' height='60' rx='9' fill='#c9c8c3'/>"
+    "<rect x='9' y='8' width='46' height='18' rx='3' fill='#0c0c0c'/>"
+    "<rect x='14' y='14' width='10' height='6' rx='1' fill='#ff4f1f'/>"
+    "<rect x='27' y='14' width='6' height='6' rx='1' fill='#2b8fe0'/>"
+    "<rect x='36' y='14' width='14' height='6' rx='1' fill='#f3f2ed'/>"
+    "<rect x='9' y='33' width='13' height='11' rx='2' fill='#1d1d1d'/>"
+    "<rect x='25.5' y='33' width='13' height='11' rx='2' fill='#1d1d1d'/>"
+    "<rect x='42' y='33' width='13' height='11' rx='2' fill='#ff4f1f'/>"
+    "<rect x='9' y='48' width='13' height='9' rx='2' fill='#e3e2de'/>"
+    "<rect x='25.5' y='48' width='13' height='9' rx='2' fill='#1d1d1d'/>"
+    "<circle cx='48.5' cy='52.5' r='3' fill='#e8392c'/></svg>";
+
+static void sendFavicon(AsyncWebServerRequest* r) {
+  AsyncWebServerResponse* resp = r->beginResponse(200, "image/svg+xml", FAVICON_SVG);
+  resp->addHeader("Cache-Control", "public, max-age=604800");
+  r->send(resp);
+}
+
 static String infoJson() {
   String s = "{\"fw\":\"" FW_VERSION "\",\"uptime\":";
   s += millis() / 1000;
@@ -218,6 +239,9 @@ void begin() {
     resp->addHeader("Cache-Control", "no-cache");
     r->send(resp);
   });
+
+  server.on("/favicon.svg", HTTP_GET, sendFavicon);
+  server.on("/favicon.ico", HTTP_GET, sendFavicon);
 
   server.on("/api/info", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;

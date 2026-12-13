@@ -11,10 +11,10 @@
 // Keep it free of TAB characters (the interactive ash line editor would try to
 // complete them) and keep lines short: busybox line editing is capped at 512.
 // ---------------------------------------------------------------------------
-#define HELPER_VER "OWR4"
+#define HELPER_VER "OWR5"
 static const char HELPER[] = R"SH(#!/bin/sh
 # OpenWrt Remote helper, installed by the ESP32 serial bridge (lives in RAM)
-V=OWR4
+V=OWR5
 D=/tmp/owr
 mkdir -p $D
 if [ ! -f $D/uc ]; then
@@ -37,8 +37,22 @@ dec() {
   fi
 }
 req() {
+  trap '' PIPE
   dec $D/q > $D/qr
-  nc -w 30 127.0.0.1 ${1:-80} < $D/qr > $D/r 2>/dev/null
+  # minimal busybox nc quits at end of input, before the reply: keep its input open
+  # through a fifo until uhttpd closes the connection (watchdog: 45 s)
+  rm -f $D/f
+  mkfifo $D/f
+  nc 127.0.0.1 ${1:-80} < $D/f > $D/r 2>/dev/null &
+  P=$!
+  ( sleep 45; kill $P 2>/dev/null ) &
+  W=$!
+  exec 3>$D/f
+  cat $D/qr >&3
+  wait $P
+  exec 3>&-
+  kill $W 2>/dev/null
+  rm -f $D/f
   H=$(awk '{n+=length($0)+1} /^\r?$/{print n; exit}' $D/r)
   [ -z "$H" ] && H=$(wc -c < $D/r)
   head -c $H $D/r > $D/h
@@ -89,6 +103,7 @@ status() {
   echo "##health"; cat /proc/gpon_health 2>/dev/null
   echo "##links"; link
   echo "##lan"; uci -q get network.lan.ipaddr; uci -q get uhttpd.main.redirect_https
+  return 0
 }
 case "$1" in
   ver) [ -n "$UC" ] && echo "$V b64" || echo "$V hex" ;;
@@ -633,12 +648,15 @@ static void consoleTask(void*) {
       if (catching) continue;
       if (c == '\n' && !rawOn) {
         if (strstr(tail, "U-Boot") || strstr(tail, "Hit any key")) {
-          quietUntil = millis() + 90000;  // let the ONU boot in peace
+          quietUntil = millis() + 75000;  // let the ONU boot in peace (ends early at the console prompt)
           sessionReady = false;
           stateStr = "booting";
           tailClear();
         } else if (strstr(tail, "ress Enter to activate") || strstr(tail, "ogin:")) {
           sessionReady = false;
+          // boot finished: the console is ready, no need to wait out the quiet period
+          if ((int32_t)(quietUntil - millis()) > 3000) quietUntil = millis() + 3000;
+          if (!strcmp(stateStr, "booting")) stateStr = "unknown";
           tailClear();
         }
       }

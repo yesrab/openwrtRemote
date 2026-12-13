@@ -3,117 +3,189 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#d9d7d1">
+<meta name="theme-color" content="#3a3a3c">
 <title>openwrt remote</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
+/* design language: a hardware instrument. Charcoal frame holding warm light-grey keys with
+   dished tops, a black OLED with thin numerals and coloured labels, LED bars, one orange key,
+   navy for "go" actions. Dark theme = the same device in a dark finish. */
 :root{
-  --chassis:#d9d7d1; --panel:#efeee9; --panel2:#e5e3dd; --ink:#161616; --mute:#77746c; --line:#c4c1b9;
-  --or:#ff5a1f; --bl:#2f63ff; --gr:#17b26a; --ye:#f5c400; --rd:#e5352b;
-  --lcd:#0e0e0e; --lcdtxt:#f1f0ea; --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+  --bg:#ededec; --frame:#3a3a3c; --frame-t:#d6d6d4; --frame-mute:#8e8e8c;
+  --panel:#d6d5d3; --panel-hi:#e2e1df; --panel2:#cbcac7;
+  --key:#bebdbb; --key-hi:#d6d5d3; --key-lo:#9d9c9a; --key-t:#262626;
+  --kdk:#28282a; --kdk-t:#f1f1ef; --navy:#23408a; --or:#ff5a1f; --rd:#e1382b; --bl:#2f7bff; --ye:#f3b33d; --gr:#2fbf71; --brown:#6e4c34;
+  --ink:#1f1f20; --mute:#6c6b69; --line:rgba(0,0,0,.13);
+  --oled:#050505; --oled-t:#f4f4f2; --oled-mute:#6a6a6a;
+  --input:#ecebe9; --sh:rgba(0,0,0,.25); --hi:rgba(255,255,255,.6);
+  --sans:"Helvetica Neue",Helvetica,Arial,system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+[data-theme=dark]{
+  --bg:#0f0f10; --frame:#1f1f21; --frame-t:#cfcfcd; --frame-mute:#7a7a78;
+  --panel:#2c2c2e; --panel-hi:#343437; --panel2:#262628;
+  --key:#47474a; --key-hi:#56565a; --key-lo:#323234; --key-t:#ededeb;
+  --kdk:#0c0c0d; --ink:#ececea; --mute:#8f8f8c; --line:rgba(255,255,255,.09);
+  --input:#1c1c1e; --sh:rgba(0,0,0,.65); --hi:rgba(255,255,255,.07);
+  color-scheme:dark;
 }
 *{box-sizing:border-box}
-html{background:var(--chassis)}
-body{margin:0;font:13px/1.45 var(--mono);color:var(--ink);background:var(--chassis);
-  background-image:radial-gradient(rgba(0,0,0,.09) 1px,transparent 1.2px);background-size:14px 14px;min-height:100vh}
+html,body{height:100%}
+body{margin:0;font:13px/1.45 var(--sans);color:var(--ink);background:var(--bg);display:flex;flex-direction:column;overflow:hidden;transition:background .2s}
 ::selection{background:var(--or);color:#fff}
-.lbl{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute)}
+.lbl{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:600}
 .num{font-variant-numeric:tabular-nums}
-
-/* top bar */
-.top{display:flex;align-items:center;gap:14px;padding:14px 18px 10px;flex-wrap:wrap}
-.brand{display:flex;align-items:baseline;gap:10px}
-.brand b{font-size:18px;letter-spacing:-.02em;font-weight:700}
-.brand i{font-style:normal;color:var(--or);font-size:18px;font-weight:700}
 .grow{flex:1}
-.leds{display:flex;gap:16px;flex-wrap:wrap}
-.led{display:flex;align-items:center;gap:7px;font-size:11px;letter-spacing:.06em;text-transform:lowercase}
-.led span{width:9px;height:9px;border-radius:50%;background:#9d9a92;box-shadow:inset 0 1px 1px rgba(0,0,0,.35)}
+
+/* the device */
+.device{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;margin:10px;padding:8px;background:var(--frame);border-radius:22px;
+  box-shadow:0 18px 40px -18px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.08)}
+
+/* header row: brand + page keys + leds + theme, all on one line */
+.top{display:flex;align-items:center;gap:10px;flex:none;min-height:58px}
+.brand{display:flex;flex-direction:column;justify-content:center;padding:0 8px 0 10px;min-width:150px;color:var(--frame-t)}
+.brand b{font-size:19px;font-weight:300;letter-spacing:-.01em;line-height:1.1}
+.brand .model{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--or);margin-top:3px;white-space:nowrap}
+.key.menuBtn{display:none}
+nav{display:flex;gap:4px;flex:none}
+.nk{position:relative;width:70px;height:54px;border:0;border-radius:9px;cursor:pointer;padding:6px 8px;text-align:left;color:var(--key-t);
+  font-family:var(--sans);background:radial-gradient(ellipse at 50% 30%,var(--key-hi),var(--key) 72%);
+  box-shadow:inset 0 -3px 0 var(--key-lo),inset 0 1px 0 var(--hi),0 2px 3px var(--sh);display:flex;flex-direction:column;justify-content:space-between}
+.nk s{text-decoration:none;font-size:20px;font-weight:200;line-height:1}
+.nk b{font-size:9px;font-weight:600;letter-spacing:.1em;text-transform:uppercase}
+.nk::after{content:"";position:absolute;top:8px;right:8px;width:6px;height:6px;border-radius:50%;background:rgba(0,0,0,.18)}
+.nk.on{background:radial-gradient(ellipse at 50% 40%,var(--key),var(--key-hi) 90%);box-shadow:inset 0 2px 4px var(--sh),inset 0 -1px 0 var(--hi)}
+.nk.on::after{background:var(--rd);box-shadow:0 0 7px var(--rd)}
+.nk:active{transform:translateY(1px)}
+.ledbox{display:grid;grid-template-columns:auto auto;gap:5px 14px;padding:8px 12px;background:var(--oled);border-radius:9px;height:54px;align-content:center}
+.led{display:flex;align-items:center;gap:6px;font-size:9px;letter-spacing:.1em;text-transform:uppercase;font-weight:600;white-space:nowrap;color:var(--oled-t)}
+.mod .led{color:inherit}
+.led span{width:6px;height:6px;border-radius:50%;background:#3a3a3a;flex:none}
 .led span.g{background:var(--gr);box-shadow:0 0 6px var(--gr)}
 .led span.o{background:var(--or);box-shadow:0 0 6px var(--or)}
 .led span.r{background:var(--rd);box-shadow:0 0 6px var(--rd)}
 .led span.y{background:var(--ye);box-shadow:0 0 6px var(--ye)}
+.led span.b{background:var(--bl);box-shadow:0 0 6px var(--bl)}
+.grille{width:54px;height:54px;flex:none;border-radius:9px;background:radial-gradient(circle,#111 1.5px,transparent 1.9px) 2px 2px/7px 7px,linear-gradient(var(--key),var(--key));opacity:.85}
+.theme{width:54px;height:54px;flex:none}
 
-/* nav keys */
-nav{display:flex;gap:8px;padding:4px 18px 14px;overflow-x:auto;scrollbar-width:none}
-nav::-webkit-scrollbar{display:none}
-.key{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:0 14px;
-  font:600 12px var(--mono);letter-spacing:.04em;text-transform:lowercase;color:var(--ink);background:#f6f5f1;
-  border:1px solid #bdbab2;border-bottom-width:4px;border-radius:9px;cursor:pointer;white-space:nowrap;text-decoration:none;
-  transition:transform .05s,border-bottom-width .05s,margin-top .05s;user-select:none}
-.key:active{transform:translateY(2px);border-bottom-width:2px;margin-top:2px}
+/* keys */
+.key{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:34px;padding:0 14px;
+  font:600 11px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--key-t);
+  background:radial-gradient(ellipse at 50% 30%,var(--key-hi),var(--key) 75%);border:0;border-radius:8px;cursor:pointer;white-space:nowrap;
+  text-decoration:none;user-select:none;box-shadow:inset 0 -3px 0 var(--key-lo),inset 0 1px 0 var(--hi),0 1px 2px var(--sh);transition:transform .05s}
+.key:active{transform:translateY(1px);box-shadow:inset 0 2px 4px var(--sh)}
 .key:disabled{opacity:.45;cursor:progress}
-.key.or{background:var(--or);color:#fff;border-color:#c9400f}
-.key.bk{background:#1d1d1d;color:#fff;border-color:#000}
-.key.bl{background:var(--bl);color:#fff;border-color:#1d43c0}
-.key.gr{background:var(--gr);color:#fff;border-color:#0d8a50}
-.key.rd{background:#fff;color:var(--rd);border-color:#d9a19c}
-.key.sm{min-height:30px;padding:0 10px;font-size:11px;border-bottom-width:3px}
-nav .key{min-width:96px;justify-content:flex-start}
-nav .key em{font-style:normal;color:var(--mute);font-weight:400}
-nav .key.on{background:#1d1d1d;color:#fff;border-color:#000}
-nav .key.on em{color:var(--or)}
-nav .key.on::after{content:"";position:absolute;top:6px;right:7px;width:5px;height:5px;border-radius:50%;background:var(--or);box-shadow:0 0 5px var(--or)}
+.key.or{background:radial-gradient(ellipse at 50% 30%,#ff7a45,var(--or) 75%);color:#fff;box-shadow:inset 0 -3px 0 #c63f10,inset 0 1px 0 rgba(255,255,255,.3),0 1px 2px var(--sh)}
+.key.bk{background:radial-gradient(ellipse at 50% 30%,#3a3a3d,var(--kdk) 75%);color:var(--kdk-t);box-shadow:inset 0 -3px 0 #000,inset 0 1px 0 rgba(255,255,255,.1),0 1px 2px var(--sh)}
+.key.nv{background:radial-gradient(ellipse at 50% 30%,#3657a8,var(--navy) 75%);color:#fff;box-shadow:inset 0 -3px 0 #142a63,inset 0 1px 0 rgba(255,255,255,.15),0 1px 2px var(--sh)}
+.key.gr{background:var(--gr);color:#fff}
+.key.rd{color:var(--rd)}
+.key.sm{min-height:28px;padding:0 10px;font-size:10px}
+.key .dot{width:7px;height:7px;border-radius:50%;background:var(--rd)}
 
-main{padding:0 18px 40px;max-width:1280px;margin:0 auto}
+.banner{display:none;flex:none;background:var(--ye);color:#1b1b1b;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:600;align-items:center;gap:10px}
+.banner.on{display:flex}
+.banner.warn{background:#ffcfc2}
+
+main{flex:1;min-height:0;overflow:auto;border-radius:14px}
 section{display:none}section.on{display:block;animation:fade .15s}
-@keyframes fade{from{opacity:.4;transform:translateY(3px)}to{opacity:1;transform:none}}
-.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:12px}
+@keyframes fade{from{opacity:.5}to{opacity:1}}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:8px}
 .c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
-@media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}}
+.grid>*{min-width:0}
+main{overflow-x:hidden}
+.col{display:flex;flex-direction:column;gap:8px;min-height:0}
 
-/* modules */
-.mod{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px 16px;box-shadow:0 1px 0 #fff inset,0 2px 0 rgba(0,0,0,.06)}
-.mh{display:flex;align-items:center;gap:10px;margin:-2px 0 12px;padding-bottom:9px;border-bottom:1px dashed var(--line)}
-.mh .n{color:var(--or);font-weight:700;font-size:11px}
-.mh .t{font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:600}
-.mh .m{margin-left:auto;font-size:10px;color:var(--mute);letter-spacing:.08em}
+@media(min-width:1000px){
+  section.fit.on{display:grid;gap:8px;height:100%;min-height:0}
+  section.fit .mod{display:flex;flex-direction:column;min-height:0}
+  section.fit .col{overflow:auto}
+  section.fit .fill{flex:1;min-height:0;overflow:auto;max-height:none}
+  #boot.on{grid-template-columns:minmax(260px,330px) minmax(270px,340px) minmax(0,1fr)}
+  #term-s.on{grid-template-columns:1fr}
+  #pon.on{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+  #tools.on{grid-template-columns:minmax(0,6fr) minmax(0,5fr)}
+  section.fit #termWrap{height:100%}
+  section.fit #term{flex:1;height:auto;min-height:0}
+}
+/* medium: page keys get compact */
+@media(max-width:1380px){.nk{width:60px}.nk s{font-size:17px}.grille{display:none}}
+@media(max-width:1180px){.brand{min-width:0}.brand b{font-size:16px}.ledbox{grid-template-columns:auto}.ledbox .led:nth-child(n+3){display:none}}
+/* mobile: hamburger + keypad menu */
+@media(max-width:999px){
+  .device{margin:0;border-radius:0;padding:6px}
+  .top{min-height:48px}
+  .key.menuBtn{display:flex;align-items:stretch;flex-direction:column;justify-content:center;gap:4px;width:48px;height:48px;padding:0 13px}
+  .menuBtn i{display:block;height:2px;background:var(--key-t);border-radius:1px}
+  nav{display:none;position:fixed;z-index:30;left:6px;right:6px;top:60px;padding:8px;background:var(--frame);border-radius:16px;
+    grid-template-columns:repeat(3,1fr);gap:6px;box-shadow:0 20px 40px rgba(0,0,0,.5)}
+  body.menu nav{display:grid}
+  .nk{width:auto;height:72px}
+  .nk s{font-size:26px}
+  .ledbox{height:48px;padding:6px 10px}
+  .theme{width:48px;height:48px}
+  .c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}
+  section.fit>*+*{margin-top:8px}
+}
+@media(max-width:560px){#dash th:nth-child(n+5),#dash td:nth-child(n+5){display:none}.brand .model{display:none}.ledbox .led:nth-child(n+2){display:none}}
 
-/* lcd screens */
-.lcd{background:var(--lcd);color:var(--lcdtxt);border-radius:10px;padding:12px 14px;box-shadow:inset 0 2px 8px rgba(0,0,0,.6);position:relative;overflow:hidden}
-.lcd .lbl{color:#8d8b85}
-.lcd .big{font-size:34px;font-weight:700;letter-spacing:-.03em;line-height:1.1}
-.lcd .big small{font-size:13px;color:#8d8b85;font-weight:400;margin-left:4px}
-.lcd .o{color:var(--or)}.lcd .g{color:#3fe08f}.lcd .r{color:#ff6b5e}.lcd .y{color:var(--ye)}
-.scan{position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(255,255,255,.025) 0 1px,transparent 1px 3px);pointer-events:none}
+/* tiles */
+.mod{background:linear-gradient(180deg,var(--panel-hi),var(--panel));border-radius:12px;padding:14px 16px 16px;box-shadow:inset 0 1px 0 var(--hi),inset 0 -2px 0 rgba(0,0,0,.06)}
+.mh{display:flex;align-items:center;gap:10px;margin:-2px 0 12px;padding-bottom:8px;border-bottom:1px solid var(--line);flex:none}
+.mh .n{font-size:18px;font-weight:200;line-height:1;min-width:20px}
+.mh .t{font-size:10px;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
+.mh .m{margin-left:auto;font-size:9px;color:var(--mute);letter-spacing:.1em;text-transform:uppercase}
 
-/* onu state cells */
-.cells{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:10px}
-.cells div{height:26px;border-radius:4px;background:#232323;color:#5d5b56;font-size:10px;display:flex;align-items:center;justify-content:center;font-weight:700}
-.cells div.on{background:var(--or);color:#fff;box-shadow:0 0 10px rgba(255,90,31,.6)}
-.cells div.on.ok{background:#17b26a;box-shadow:0 0 10px rgba(23,178,106,.6)}
+/* oled */
+.lcd,.oled{background:var(--oled);color:var(--oled-t);border-radius:10px;padding:12px 14px;position:relative;overflow:hidden;box-shadow:inset 0 0 0 1px rgba(255,255,255,.04)}
+.lcd .lbl,.oled .lbl{color:var(--oled-mute)}
+.lcd .big{font:200 40px/1.05 var(--sans);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.lcd .big small{font-size:12px;color:var(--oled-mute);margin-left:4px;font-weight:400}
+.o,.lcd .o{color:var(--or)}.lcd .g{color:#3fe08f}.lcd .r{color:#ff5b4a}.lcd .y{color:var(--ye)}.lcd .b{color:#5a9bff}
+.strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr)) 34px;gap:4px 18px;align-items:end;padding:14px 18px}
+.ro .l{font-size:9px;letter-spacing:.14em;text-transform:uppercase;font-weight:700;margin-bottom:2px}
+.ro .v{font:200 34px/1 var(--sans);letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ro .v small{font-size:11px;font-weight:400;color:var(--oled-mute);margin-left:3px}
+.cb{color:#4f93ff}.co{color:#ff8a2a}.cr{color:#ff4a3a}.cw{color:#f4f4f2}.cg{color:#3fe08f}
+.vbar{display:flex;flex-direction:column-reverse;gap:2px;height:52px;justify-self:end;width:14px}
+.vbar i{flex:1;border-radius:1px;background:#1d1d1d}
+.vbar i.on{background:#f4f4f2}
+.vbar i.on.hot{background:#ff4a3a;box-shadow:0 0 4px #ff4a3a}
+.ticks{grid-column:1/-1;height:8px;background:repeating-linear-gradient(90deg,#2f7bff 0 1px,transparent 1px 9px);opacity:.55;border-radius:1px}
+@media(max-width:999px){.strip{grid-template-columns:repeat(3,minmax(0,1fr)) 30px}.ro .v{font-size:26px}.vbar{grid-row:1/3;grid-column:4}}
 
-/* meter */
-.meter{position:relative;height:34px;margin-top:10px}
-.meter .bar{position:absolute;left:0;right:0;top:8px;height:8px;border-radius:4px;background:linear-gradient(90deg,#ff6b5e 0 10%,#f5c400 10% 22%,#3fe08f 22% 85%,#f5c400 85% 92%,#ff6b5e 92%)}
-.meter .tk{position:absolute;top:20px;font-size:9px;color:#8d8b85;transform:translateX(-50%)}
-.meter .pt{position:absolute;top:2px;width:3px;height:20px;background:#fff;border-radius:2px;box-shadow:0 0 6px #fff;transform:translateX(-50%);transition:left .4s}
+.cells{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-top:10px}
+.cells div{height:22px;border-radius:3px;background:#161616;color:#4d4d4d;font-size:10px;display:flex;align-items:center;justify-content:center;font-weight:700}
+.cells div.on{background:var(--or);color:#fff}
+.cells div.on.ok{background:var(--bl);color:#fff}
 
-.kv{display:grid;grid-template-columns:minmax(90px,auto) 1fr;gap:5px 14px;font-size:12px}
-.kv>div:nth-child(odd){color:var(--mute);font-size:10px;letter-spacing:.1em;text-transform:uppercase;padding-top:2px}
+.kv{display:grid;grid-template-columns:minmax(80px,auto) 1fr;gap:5px 14px;font-size:12px}
+.kv>div:nth-child(odd){color:var(--mute);font-size:9px;letter-spacing:.12em;text-transform:uppercase;padding-top:2px;font-weight:700}
 .kv>div{word-break:break-word}
-.lcd .kv>div:nth-child(odd){color:#8d8b85}
+.lcd .kv>div:nth-child(odd){color:var(--oled-mute)}
 .ok{color:var(--gr)}.warn{color:#c58f00}.bad{color:var(--rd)}
 
 table{width:100%;border-collapse:collapse;font-size:12px}
-th{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:500;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
-td{padding:7px 8px;border-bottom:1px dashed var(--line);vertical-align:top}
+th{font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);font-weight:700;text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:0}
 
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
-label.f{display:block;margin:12px 0 5px}
-input,select,textarea{width:100%;font:13px var(--mono);color:var(--ink);background:#fbfaf7;border:1px solid #bdbab2;border-radius:8px;padding:9px 10px;outline:none}
-input:focus,select:focus{border-color:var(--or);box-shadow:0 0 0 3px rgba(255,90,31,.15)}
-input[type=checkbox]{width:16px;height:16px;accent-color:var(--or);margin:0 8px 0 0}
-input[type=file]{padding:7px;background:var(--panel2)}
-.chk{display:flex;align-items:center;font-size:12px;margin:10px 0;cursor:pointer}
-.form{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:0 14px}
-pre{margin:10px 0 0;background:var(--lcd);color:#e6e5df;border-radius:10px;padding:12px;overflow:auto;max-height:55vh;font:12px/1.45 var(--mono);white-space:pre-wrap;word-break:break-all;box-shadow:inset 0 2px 8px rgba(0,0,0,.6)}
+label.f{display:block;margin:10px 0 5px}
+input,select,textarea{width:100%;font:13px var(--sans);color:var(--ink);background:var(--input);border:0;border-radius:8px;padding:9px 10px;outline:none;box-shadow:inset 0 1px 3px var(--sh)}
+input:focus,select:focus{box-shadow:inset 0 1px 3px var(--sh),0 0 0 2px var(--or)}
+input[type=checkbox]{width:15px;height:15px;accent-color:var(--or);margin:0 8px 0 0;flex:none;box-shadow:none}
+input[type=file]{padding:6px;font-size:12px}
+.chk{display:flex;align-items:center;font-size:12px;margin:8px 0;cursor:pointer}
+.form{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:0 14px}
+pre{margin:10px 0 0;background:var(--oled);color:#e6e6e3;border-radius:10px;padding:12px;overflow:auto;max-height:55vh;font:12px/1.45 var(--mono);white-space:pre-wrap;word-break:break-all}
 .hint{font-size:11px;color:var(--mute);margin:8px 0;line-height:1.5}
 .hint b{color:var(--ink)}
-code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:12px}
-details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);margin:14px 0 6px}
+code{font:11px var(--mono);background:rgba(0,0,0,.08);padding:1px 5px;border-radius:4px}
+details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--frame-t);margin:10px 4px 6px;font-weight:700}
 
-/* port tiles */
 .port{display:flex;gap:12px;align-items:center}
 .jack{width:46px;height:40px;border-radius:6px;background:#2a2a2a;position:relative;flex:none;box-shadow:inset 0 2px 4px #000}
 .jack::before{content:"";position:absolute;left:9px;right:9px;top:9px;bottom:6px;background:#111;border-radius:2px;clip-path:polygon(0 25%,25% 25%,25% 0,75% 0,75% 25%,100% 25%,100% 100%,0 100%)}
@@ -121,88 +193,84 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
 .jack i:first-child{left:4px}.jack i:last-child{right:4px}
 .jack.up i:first-child{background:#3fe08f;box-shadow:0 0 5px #3fe08f}
 .jack.up i:last-child{background:var(--or);box-shadow:0 0 5px var(--or)}
-.jack.fib::before{clip-path:none;left:14px;right:14px;top:8px;bottom:8px;border-radius:50%;background:#1c4fff}
+.jack.fib::before{clip-path:none;left:14px;right:14px;top:8px;bottom:8px;border-radius:50%;background:var(--bl)}
 
-/* progress */
-.prog{height:14px;background:#232323;border-radius:7px;overflow:hidden;margin-top:10px;box-shadow:inset 0 1px 3px #000}
-.prog i{display:block;height:100%;width:0;background:repeating-linear-gradient(90deg,var(--or) 0 6px,#ff7a47 6px 8px);transition:width .3s}
+.prog{height:10px;background:#161616;border-radius:4px;overflow:hidden;margin-top:10px;display:flex}
+.prog i{display:block;height:100%;width:0;background:repeating-linear-gradient(90deg,var(--or) 0 6px,transparent 6px 8px);transition:width .3s}
 
-/* terminal */
-#termWrap{margin-top:12px}
-#term{height:62vh;min-height:320px;background:var(--lcd);border-radius:12px;padding:8px;box-shadow:inset 0 2px 10px rgba(0,0,0,.7)}
+#termWrap{display:flex;flex-direction:column;gap:8px}
+#term{height:62vh;min-height:300px;background:var(--oled);border-radius:10px;padding:8px}
 #termFallback{display:none}
 .toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 
-.nets div{display:flex;justify-content:space-between;padding:8px 10px;border-bottom:1px dashed var(--line);cursor:pointer;font-size:12px}
-.nets div:hover{background:var(--panel2)}
-.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#1d1d1d;color:#fff;padding:10px 16px;border-radius:10px;font-size:12px;display:none;z-index:20;max-width:92vw;border-left:4px solid var(--or)}
+.nets div{display:flex;justify-content:space-between;padding:7px 10px;border-bottom:1px solid var(--line);cursor:pointer;font-size:12px}
+.nets div:hover{background:rgba(0,0,0,.05)}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--kdk);color:var(--kdk-t);padding:10px 16px;border-radius:10px;font-size:12px;display:none;z-index:40;max-width:92vw;border-left:4px solid var(--or)}
 .toast.bad{border-left-color:var(--rd)}
-.banner{display:none;background:var(--ye);color:#1d1d1d;border-radius:10px;padding:9px 14px;margin:0 18px 12px;font-size:12px;font-weight:600}
-.banner.on{display:flex;gap:10px;align-items:center}
 </style>
 </head>
 <body>
+<div class="device">
 <div class="top">
-  <div class="brand"><b>openwrt remote</b><i>/</i><span class="lbl" id="onuName">onu</span></div>
+  <button class="key menuBtn" id="menuBtn" aria-label="menu"><i></i><i></i><i></i></button>
+  <div class="brand"><b>openwrt remote</b><span class="model" id="onuName">gpon onu</span></div>
+  <nav id="nav">
+    <button class="nk on" data-t="dash"><s>1</s><b>status</b></button>
+    <button class="nk" data-t="pon"><s>2</s><b>pon</b></button>
+    <button class="nk" data-t="lan"><s>3</s><b>ports</b></button>
+    <button class="nk" data-t="term"><s>4</s><b>term</b></button>
+    <button class="nk" data-t="boot"><s>5</s><b>recovery</b></button>
+    <button class="nk" data-t="files"><s>6</s><b>files</b></button>
+    <button class="nk" data-t="luci"><s>7</s><b>luci</b></button>
+    <button class="nk" data-t="tools"><s>8</s><b>tools</b></button>
+    <button class="nk" data-t="setup"><s>9</s><b>setup</b></button>
+  </nav>
   <span class="grow"></span>
-  <div class="leds">
+  <div class="ledbox">
     <div class="led"><span id="lPon"></span><b id="tPon">pon</b></div>
     <div class="led" title="uart link to the onu"><span id="lLink"></span><b id="tLink">uart</b></div>
     <div class="led"><span id="lCon"></span><b id="tCon">console</b></div>
     <div class="led"><span id="lWifi"></span><b id="tWifi">wifi</b></div>
   </div>
+  <button class="key theme" id="themeBtn" title="light / dark">dark</button>
+  <div class="grille"></div>
 </div>
-<nav id="nav">
-  <button class="key on" data-t="dash"><em>01</em>status</button>
-  <button class="key" data-t="pon"><em>02</em>pon</button>
-  <button class="key" data-t="lan"><em>03</em>ports</button>
-  <button class="key" data-t="term"><em>04</em>terminal</button>
-  <button class="key" data-t="boot"><em>05</em>recovery</button>
-  <button class="key" data-t="files"><em>06</em>files</button>
-  <button class="key" data-t="luci"><em>07</em>luci</button>
-  <button class="key" data-t="tools"><em>08</em>tools</button>
-  <button class="key" data-t="setup"><em>09</em>setup</button>
-</nav>
-<div class="banner" id="linkBanner" style="background:#ffd9cf">onu not detected on the uart: <span id="linkWhy"></span><span class="grow"></span><button class="key sm bk" onclick="showTab('setup')">check</button></div>
-<div class="banner" id="revBanner" style="background:#ffd9cf"><span id="revWhy"></span><span class="grow"></span><button class="key sm or" id="revFix">fix in software</button><button class="key sm bk" onclick="showTab('setup')">details</button></div>
+<div class="banner warn" id="linkBanner">onu not detected on the uart: <span id="linkWhy"></span><span class="grow"></span><button class="key sm bk" onclick="showTab('setup')">check</button></div>
+<div class="banner warn" id="revBanner"><span id="revWhy"></span><span class="grow"></span><button class="key sm or" id="revFix">fix in software</button><button class="key sm bk" onclick="showTab('setup')">details</button></div>
 <div class="banner" id="maintBanner">maintenance mode on: automatic console use is paused <span class="grow"></span><button class="key sm bk" id="maintOff">exit</button></div>
 <main>
 
 <!-- 01 STATUS -->
 <section id="dash" class="on">
-  <div class="row" style="margin-top:0">
-    <button class="key or" id="dashRefresh">refresh</button>
-    <label class="chk"><input type="checkbox" id="dashAuto" checked>auto 15 s</label>
-    <span class="lbl" id="dashTime"></span>
+  <div class="oled strip" style="margin-bottom:8px">
+    <div class="ro"><div class="l cb">onu state</div><div class="v" id="dState">--</div></div>
+    <div class="ro"><div class="l co">rx 1490</div><div class="v" id="dRx">--</div></div>
+    <div class="ro"><div class="l cw">tx 1310</div><div class="v" id="dTx">--</div></div>
+    <div class="ro"><div class="l cr">temp</div><div class="v" id="roTemp">--</div></div>
+    <div class="ro"><div class="l cb">vcc</div><div class="v" id="roVcc">--</div></div>
+    <div class="ro"><div class="l co">uptime</div><div class="v" id="roUp">--</div></div>
+    <div class="vbar" id="dVbar" title="rx level"></div>
+    <div class="ticks"></div>
   </div>
   <div class="grid">
     <div class="mod c4">
-      <div class="mh"><span class="n">01</span><span class="t">pon link</span><span class="m" id="dMode">gpon</span></div>
-      <div class="lcd"><div class="scan"></div>
-        <div class="lbl">onu state</div>
-        <div class="big" id="dState">--</div>
-        <div class="lbl" id="dStateTxt" style="color:#d8d6cf">waiting for data</div>
-        <div class="cells" id="dCells"></div>
-      </div>
+      <div class="mh"><span class="n">1</span><span class="t">pon link</span><span class="m" id="dMode">gpon</span></div>
+      <div class="lbl" id="dStateTxt">waiting for data</div>
+      <div class="cells" id="dCells"></div>
       <div class="kv" id="dPonKv" style="margin-top:12px"></div>
     </div>
-    <div class="mod c5">
-      <div class="mh"><span class="n">02</span><span class="t">optics / bosa</span><span class="m">ddm</span></div>
-      <div class="lcd"><div class="scan"></div>
-        <div class="grid" style="gap:8px">
-          <div class="c6"><div class="lbl">rx 1490 nm</div><div class="big" id="dRx">--</div></div>
-          <div class="c6"><div class="lbl">tx 1310 nm</div><div class="big" id="dTx">--</div></div>
-        </div>
-        <div class="meter" id="dMeter"><div class="bar"></div><div class="pt" id="dPt" style="left:-10px"></div></div>
-        <div class="kv" id="dOptKv" style="margin-top:6px"></div>
-      </div>
+    <div class="mod c4">
+      <div class="mh"><span class="n">2</span><span class="t">optics</span><span class="m">bosa ddm</span></div>
+      <div class="kv" id="dOptKv"></div>
     </div>
-    <div class="mod c3">
-      <div class="mh"><span class="n">03</span><span class="t">system</span></div>
+    <div class="mod c4">
+      <div class="mh"><span class="n">3</span><span class="t">system</span>
+        <span class="m"><button class="key sm or" id="dashRefresh">refresh</button></span></div>
       <div class="kv" id="dSys"></div>
+      <div class="row" style="margin-bottom:0"><label class="chk" style="margin:0"><input type="checkbox" id="dashAuto" checked>auto 15 s</label><span class="lbl" id="dashTime"></span></div>
     </div>
     <div class="mod c12">
-      <div class="mh"><span class="n">04</span><span class="t">ports</span><span class="m">br-lan = lan1 + lan2 + pon0</span></div>
+      <div class="mh"><span class="n">4</span><span class="t">ports</span><span class="m">br-lan = lan1 + lan2 + pon0</span></div>
       <table><thead><tr><th>port</th><th>state</th><th>speed</th><th>rx</th><th>tx</th><th>mac</th></tr></thead><tbody id="dLinks"></tbody></table>
     </div>
   </div>
@@ -210,32 +278,30 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
 </section>
 
 <!-- 02 PON -->
-<section id="pon">
-  <div class="grid">
-    <div class="mod c7">
-      <div class="mh"><span class="n">01</span><span class="t">onu identity</span><span class="m">/etc/config/omci · main</span></div>
-      <div class="form" id="ponForm"></div>
-      <div class="row" style="margin-top:16px">
-        <button class="key" id="ponLoad">reload</button>
-        <button class="key or" id="ponSave">save</button>
-        <button class="key bk" id="ponApply">apply · restart omci</button>
-        <button class="key rd" id="ponRereg">re-register</button>
-      </div>
-      <div class="hint">Empty fields keep the driver's own value. <b>save</b> writes uci; <b>apply</b> restarts the OMCI agent so the OLT sees the new identity.</div>
+<section id="pon" class="fit">
+  <div class="mod">
+    <div class="mh"><span class="n">1</span><span class="t">onu identity</span><span class="m">/etc/config/omci · main</span></div>
+    <div class="fill"><div class="form" id="ponForm"></div></div>
+    <div class="row" style="margin-bottom:0">
+      <button class="key" id="ponLoad">reload</button>
+      <button class="key or" id="ponSave">save</button>
+      <button class="key bk" id="ponApply">apply · restart omci</button>
+      <button class="key rd" id="ponRereg">re-register</button>
     </div>
-    <div class="mod c5">
-      <div class="mh"><span class="n">02</span><span class="t">diagnostics</span></div>
-      <div class="toolbar">
-        <button class="key sm" data-cmd="cat /proc/gpon_health">health</button>
-        <button class="key sm" data-cmd="tail -n 80 /proc/gpon_log">gpon log</button>
-        <button class="key sm" data-cmd="cat /proc/gpon_prov">prov</button>
-        <button class="key sm" data-cmd="omcictl status">omcictl</button>
-        <button class="key sm" data-cmd="ubus call omci.vlan status">vlan</button>
-        <button class="key sm" data-cmd="ubus call xpon.public status">xpon</button>
-        <button class="key sm" data-cmd="logread | grep -iE 'omci|gpon|pon0|ploam' | tail -n 60">syslog</button>
-      </div>
-      <pre id="ponOut">select a diagnostic</pre>
+    <div class="hint">Empty = keep the driver's value. <b>save</b> writes uci, <b>apply</b> restarts OMCI so the OLT sees the new identity.</div>
+  </div>
+  <div class="mod">
+    <div class="mh"><span class="n">2</span><span class="t">diagnostics</span></div>
+    <div class="toolbar">
+      <button class="key sm" data-cmd="cat /proc/gpon_health">health</button>
+      <button class="key sm" data-cmd="tail -n 80 /proc/gpon_log">gpon log</button>
+      <button class="key sm" data-cmd="cat /proc/gpon_prov">prov</button>
+      <button class="key sm" data-cmd="omcictl status">omcictl</button>
+      <button class="key sm" data-cmd="ubus call omci.vlan status">vlan</button>
+      <button class="key sm" data-cmd="ubus call xpon.public status">xpon</button>
+      <button class="key sm" data-cmd="logread | grep -iE 'omci|gpon|pon0|ploam' | tail -n 60">syslog</button>
     </div>
+    <pre id="ponOut" class="fill">select a diagnostic</pre>
   </div>
 </section>
 
@@ -252,67 +318,68 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
         <div><label class="f lbl">gateway</label><input id="lanGw" placeholder="optional"></div>
         <div><label class="f lbl">dns</label><input id="lanDns" placeholder="optional, space separated"></div>
       </div>
-      <div class="row" style="margin-top:14px"><button class="key" id="lanIpLoad">reload</button><button class="key or" id="lanIpSave">save · reload network</button></div>
+      <div class="row" style="margin-top:14px"><button class="key" id="lanIpLoad">reload</button><button class="key nv" id="lanIpSave">save · reload network</button></div>
       <div class="hint">The console doesn't use the network, so a wrong address here can't lock this remote out.</div>
     </div>
   </div>
 </section>
 
 <!-- 04 TERMINAL -->
-<section id="term-s"><div class="slot" id="slotTerm"></div></section>
+<section id="term-s" class="fit">
+  <div class="mod"><div class="mh"><span class="n">4</span><span class="t">console</span><span class="m">onu serial · 115200 8n1</span></div><div class="slot fill" id="slotTerm" style="overflow:hidden"></div></div>
+</section>
 
 <!-- 05 RECOVERY -->
-<section id="boot">
-  <div class="grid">
-    <div class="mod c4">
-      <div class="mh"><span class="n">01</span><span class="t">maintenance</span><span class="m" id="maintState">off</span></div>
-      <div class="hint">Stops every automatic login, poll and LuCI request, so the console is all yours (U-Boot, failsafe, other bootloaders).</div>
-      <div class="row"><button class="key bk" id="maintOn">enter maintenance</button><button class="key" id="maintExit">exit</button></div>
-      <div class="mh" style="margin-top:16px"><span class="n">02</span><span class="t">catch u-boot</span><span class="m" id="catchState">idle</span></div>
-      <div class="hint">Watches for the boot banner and hits Ctrl-C until the <code>9601D#</code> prompt appears.</div>
-      <div class="row">
-        <button class="key or" id="catchReboot">reboot + catch</button>
-        <button class="key" id="catchArm">arm (power-cycle it)</button>
-        <button class="key sm rd" id="catchCancel">cancel</button>
-      </div>
+<section id="boot" class="fit">
+  <div class="col">
+    <div class="mod">
+      <div class="mh"><span class="n">1</span><span class="t">maintenance</span><span class="m" id="maintState">off</span></div>
+      <div class="hint">Pauses every automatic login, poll and LuCI request. The console is all yours.</div>
+      <div class="row"><button class="key bk" id="maintOn">enter</button><button class="key" id="maintExit">exit</button></div>
     </div>
-    <div class="mod c4">
-      <div class="mh"><span class="n">03</span><span class="t">u-boot keys</span><span class="m">typed into console</span></div>
+    <div class="mod">
+      <div class="mh"><span class="n">2</span><span class="t">catch u-boot</span><span class="m" id="catchState">idle</span></div>
+      <div class="hint">Hits Ctrl-C at the boot banner until the <code>9601D#</code> prompt shows.</div>
+      <div class="row"><button class="key or" id="catchReboot">reboot + catch</button><button class="key" id="catchArm">arm</button><button class="key sm rd" id="catchCancel">cancel</button></div>
+      <div class="hint">arm = wait for you to power-cycle the onu.</div>
+    </div>
+    <div class="mod">
+      <div class="mh"><span class="n">3</span><span class="t">u-boot keys</span><span class="m">types into console</span></div>
       <div class="toolbar" id="ubKeys"></div>
-      <div class="hint">These only type text; nothing is erased or flashed unless you run it yourself. Check partitions (<code>mtdparts</code>, <code>printenv</code>) before any <code>sf erase</code>.</div>
-      <div class="row"><input id="ubCustom" placeholder="any u-boot command" style="flex:1"><button class="key sm bk" id="ubSend">send</button></div>
-    </div>
-    <div class="mod c4">
-      <div class="mh"><span class="n">04</span><span class="t">xmodem / ymodem</span><span class="m" id="xState">ready</span></div>
-      <div class="form" style="grid-template-columns:1fr 1fr">
-        <div><label class="f lbl">protocol</label><select id="xProto"><option value="ymodem">ymodem (loady)</option><option value="xmodem1k">xmodem-1k (loadx)</option><option value="xmodem">xmodem 128</option></select></div>
-        <div><label class="f lbl">receiver cmd</label><input id="xCmd" value="loady"></div>
-      </div>
-      <label class="f lbl">file</label><input type="file" id="xFile">
-      <div class="row"><button class="key or" id="xStart">send</button><button class="key rd" id="xCancel">abort</button></div>
-      <div class="prog"><i id="xBar"></i></div>
-      <div class="kv" id="xKv" style="margin-top:10px"></div>
-      <div class="hint">At 115200 baud that's about 10 KB/s: 1 MB takes about 2 min, 8 MB about 14 min. Leave the receiver cmd empty if the receiver is already waiting (e.g. <code>rx file</code> or <code>lrz</code> on Linux).</div>
+      <div class="row"><input id="ubCustom" placeholder="u-boot command" style="flex:1;min-width:0"><button class="key sm bk" id="ubSend">send</button></div>
+      <div class="hint">Nothing is erased or flashed unless you type it. Check <code>mtdparts</code> before any <code>sf erase</code>.</div>
     </div>
   </div>
-  <div class="slot" id="slotBoot"></div>
+  <div class="col">
+    <div class="mod">
+      <div class="mh"><span class="n">4</span><span class="t">xmodem / ymodem</span><span class="m" id="xState">ready</span></div>
+      <label class="f lbl">protocol</label><select id="xProto"><option value="ymodem">ymodem · loady</option><option value="xmodem1k">xmodem-1k · loadx</option><option value="xmodem">xmodem 128</option></select>
+      <label class="f lbl">receiver command</label><input id="xCmd" value="loady">
+      <label class="f lbl">file</label><input type="file" id="xFile">
+      <div class="row"><button class="key nv" id="xStart">send</button><button class="key rd" id="xCancel">abort</button></div>
+      <div class="prog"><i id="xBar"></i></div>
+      <div class="kv" id="xKv" style="margin-top:10px"></div>
+      <div class="hint">About 10 KB/s: 1 MB takes about 2 min. Empty receiver command = receiver already waiting (e.g. <code>lrz</code> on Linux).</div>
+    </div>
+  </div>
+  <div class="mod"><div class="mh"><span class="n">5</span><span class="t">console</span><span class="m">u-boot / linux</span></div><div class="slot fill" id="slotBoot" style="overflow:hidden"></div></div>
 </section>
 
 <!-- 06 FILES -->
 <section id="files">
   <div class="grid">
     <div class="mod c6">
-      <div class="mh"><span class="n">01</span><span class="t">push to onu</span><span class="m">via shell · linux</span></div>
+      <div class="mh"><span class="n">1</span><span class="t">push to onu</span><span class="m">via shell · linux</span></div>
       <label class="f lbl">file</label><input type="file" id="pFile">
       <label class="f lbl">destination</label><input id="pDest" placeholder="/tmp/filename">
-      <div class="row"><button class="key or" id="pStart">push</button><button class="key rd" id="pCancel">abort</button><span class="lbl" id="pState"></span></div>
+      <div class="row"><button class="key nv" id="pStart">push</button><button class="key rd" id="pCancel">abort</button><span class="lbl" id="pState"></span></div>
       <div class="prog"><i id="pBar"></i></div>
       <div class="hint">Written in 12 KB pieces through the console (base64 when the ONU has ucode), about 6-8 KB/s. Use <code>/tmp</code> (RAM) for firmware images, then run <code>sysupgrade</code> in the terminal if you mean to.</div>
     </div>
     <div class="mod c6">
-      <div class="mh"><span class="n">02</span><span class="t">pull from onu</span><span class="m">gzip · download</span></div>
+      <div class="mh"><span class="n">2</span><span class="t">pull from onu</span><span class="m">gzip · download</span></div>
       <label class="f lbl">path on onu</label><input id="gPath" value="/etc/config/omci">
-      <div class="row"><button class="key or" id="gStart">download</button></div>
+      <div class="row"><button class="key nv" id="gStart">download</button></div>
       <div class="toolbar">
         <button class="key sm" data-pull="/etc/config/omci">omci</button>
         <button class="key sm" data-pull="/etc/config/network">network</button>
@@ -329,50 +396,49 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
 <section id="luci">
   <div class="grid">
     <div class="mod c8">
-      <div class="mh"><span class="n">01</span><span class="t">luci over serial</span><span class="m">experimental</span></div>
+      <div class="mh"><span class="n">1</span><span class="t">luci over serial</span><span class="m">experimental</span></div>
       <p style="margin-top:0">The real LuCI, tunnelled through the UART: each request is typed into the ONU, fetched from uhttpd on 127.0.0.1, gzipped and sent back. At 115200 baud that's slow. The first visit downloads LuCI's JavaScript (30-60 s); after that the static files come from this remote's flash.</p>
       <div class="hint">Not supported: file uploads (sysupgrade, backup restore) and HTTPS. Log in with the ONU's root password. Close live status pages when done; they keep the console busy.</div>
       <div class="row"><a class="key or" href="/cgi-bin/luci/" target="_blank">open luci ↗</a><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
     </div>
     <div class="mod c4">
-      <div class="mh"><span class="n">02</span><span class="t">tunnel</span></div>
+      <div class="mh"><span class="n">2</span><span class="t">tunnel</span></div>
       <div class="kv" id="luciStats"></div>
     </div>
   </div>
 </section>
 
 <!-- 08 TOOLS -->
-<section id="tools">
-  <div class="grid">
-    <div class="mod c12">
-      <div class="mh"><span class="n">01</span><span class="t">run command</span></div>
-      <div class="row" style="margin-top:0"><input id="cmdIn" placeholder="ip -br addr" style="flex:1"><input id="cmdTo" value="20" style="width:64px" title="timeout s"><button class="key or" id="cmdRun">run</button></div>
-      <div class="toolbar">
-        <button class="key sm" data-cmd="logread | tail -n 80">logread</button>
-        <button class="key sm" data-cmd="dmesg | tail -n 80">dmesg</button>
-        <button class="key sm" data-cmd="ip -br addr; ip -br link">ip</button>
-        <button class="key sm" data-cmd="bridge link 2>/dev/null || brctl show">bridge</button>
-        <button class="key sm" data-cmd="free; df -h">mem/disk</button>
-        <button class="key sm" data-cmd="top -bn1 | head -n 25">top</button>
-        <button class="key sm" data-cmd="cat /proc/mtd; cat /proc/cmdline">mtd</button>
-      </div>
-      <pre id="cmdOut">-</pre>
+<section id="tools" class="fit">
+  <div class="mod">
+    <div class="mh"><span class="n">1</span><span class="t">run command</span></div>
+    <div class="row" style="margin-top:0"><input id="cmdIn" placeholder="ip -br addr" style="flex:1;min-width:0"><input id="cmdTo" value="20" style="width:60px" title="timeout s"><button class="key nv" id="cmdRun">run</button></div>
+    <div class="toolbar">
+      <button class="key sm" data-cmd="logread | tail -n 80">logread</button>
+      <button class="key sm" data-cmd="dmesg | tail -n 80">dmesg</button>
+      <button class="key sm" data-cmd="ip -br addr; ip -br link">ip</button>
+      <button class="key sm" data-cmd="bridge link 2>/dev/null || brctl show">bridge</button>
+      <button class="key sm" data-cmd="free; df -h">mem/disk</button>
+      <button class="key sm" data-cmd="top -bn1 | head -n 25">top</button>
+      <button class="key sm" data-cmd="cat /proc/mtd; cat /proc/cmdline">mtd</button>
     </div>
-    <div class="mod c8">
-      <div class="mh"><span class="n">02</span><span class="t">uci editor</span></div>
+    <pre id="cmdOut" class="fill">-</pre>
+  </div>
+  <div class="col">
+    <div class="mod" style="flex:1;min-height:0">
+      <div class="mh"><span class="n">2</span><span class="t">uci editor</span></div>
       <div class="row" style="margin-top:0">
-        <input id="uciCfg" list="uciList" value="omci" style="width:160px">
+        <input id="uciCfg" list="uciList" value="omci" style="width:130px">
         <datalist id="uciList"><option>omci<option>network<option>system<option>uhttpd<option>dhcp<option>firewall<option>epon</datalist>
         <button class="key sm" id="uciLoad">load</button><button class="key sm or" id="uciCommit">commit</button><button class="key sm" id="uciRevert">revert</button>
       </div>
-      <div class="row"><input id="uciKey" placeholder="omci.main.serial" style="flex:2;min-width:180px"><input id="uciVal" placeholder="value" style="flex:2;min-width:140px">
-        <button class="key sm bk" id="uciSet">set</button><button class="key sm" id="uciAdd">add list</button><button class="key sm rd" id="uciDel">delete</button></div>
-      <div style="max-height:50vh;overflow:auto"><table><tbody id="uciRows"></tbody></table></div>
+      <div class="row"><input id="uciKey" placeholder="omci.main.serial" style="flex:3;min-width:0"><input id="uciVal" placeholder="value" style="flex:2;min-width:0"></div>
+      <div class="row" style="margin-top:0"><button class="key sm bk" id="uciSet">set</button><button class="key sm" id="uciAdd">add list</button><button class="key sm rd" id="uciDel">delete</button></div>
+      <div class="fill"><table><tbody id="uciRows"></tbody></table></div>
     </div>
-    <div class="mod c4">
-      <div class="mh"><span class="n">03</span><span class="t">onu</span></div>
-      <div class="row"><button class="key" id="onuRelogin">re-login console</button></div>
-      <div class="row"><button class="key rd" id="onuReboot">reboot onu</button></div>
+    <div class="mod">
+      <div class="mh"><span class="n">3</span><span class="t">onu</span></div>
+      <div class="row" style="margin:0"><button class="key" id="onuRelogin">re-login console</button><button class="key rd" id="onuReboot">reboot onu</button></div>
     </div>
   </div>
 </section>
@@ -382,7 +448,7 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
   <form id="setupForm" onsubmit="return false">
   <div class="grid">
     <div class="mod c4">
-      <div class="mh"><span class="n">01</span><span class="t">wi-fi</span><span class="m">2.4 ghz</span></div>
+      <div class="mh"><span class="n">1</span><span class="t">wi-fi</span><span class="m">2.4 ghz</span></div>
       <label class="f lbl">ssid</label><input name="ssid" id="sSsid" autocomplete="off">
       <div class="row"><button type="button" class="key sm" id="scanBtn">scan</button><span class="lbl" id="scanState"></span></div>
       <div class="nets" id="nets"></div>
@@ -391,14 +457,14 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
       <label class="chk"><input type="checkbox" name="lowTxPower" id="sLowTx">reduced tx power (c3 super mini fix)</label>
     </div>
     <div class="mod c4">
-      <div class="mh"><span class="n">02</span><span class="t">access</span></div>
+      <div class="mh"><span class="n">2</span><span class="t">access</span></div>
       <label class="f lbl">web user</label><input name="adminUser" id="sAU">
       <label class="f lbl">web password <span id="apHint"></span></label><input name="adminPass" type="password" autocomplete="new-password">
       <label class="chk"><input type="checkbox" name="adminPassClear">remove password</label>
       <label class="f lbl">setup ap password (8+)</label><input name="apPass" type="password" autocomplete="new-password" placeholder="unchanged">
     </div>
     <div class="mod c4">
-      <div class="mh"><span class="n">03</span><span class="t">onu console</span></div>
+      <div class="mh"><span class="n">3</span><span class="t">onu console</span></div>
       <label class="f lbl">login user</label><input name="onuUser" id="sOU">
       <label class="f lbl">root password <span id="opHint"></span></label><input name="onuPass" type="password" autocomplete="new-password">
       <label class="chk"><input type="checkbox" name="onuPassClear">no password</label>
@@ -416,11 +482,11 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
       <pre id="linkOut" style="display:none"></pre>
     </div>
   </div>
-  <div class="row"><button class="key or" id="saveBtn">save</button><span class="lbl" id="saveState"></span></div>
+  <div class="row"><button class="key nv" id="saveBtn">save</button><span class="lbl" id="saveState"></span></div>
   </form>
   <div class="grid">
     <div class="mod c6">
-      <div class="mh"><span class="n">04</span><span class="t">this remote</span></div>
+      <div class="mh"><span class="n">4</span><span class="t">this remote</span></div>
       <div class="kv" id="espInfo"></div>
       <div class="row"><button class="key" id="espReboot">restart</button><button class="key rd" id="espReset">factory reset</button></div>
       <div class="row"><a class="key sm" href="/api/settings/export">export settings</a>
@@ -428,14 +494,15 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
       <div class="hint">Firmware updates (here or <code>pio run -e ota -t upload</code>) keep all settings. The export is only needed after a full flash erase. It contains your passwords.</div>
     </div>
     <div class="mod c6">
-      <div class="mh"><span class="n">05</span><span class="t">firmware update</span><span class="m">ota</span></div>
+      <div class="mh"><span class="n">5</span><span class="t">firmware update</span><span class="m">ota</span></div>
       <input type="file" id="fwFile" accept=".bin">
-      <div class="row"><button class="key or" id="fwBtn">upload firmware.bin</button><span class="lbl" id="fwState"></span></div>
+      <div class="row"><button class="key nv" id="fwBtn">upload firmware.bin</button><span class="lbl" id="fwState"></span></div>
       <div class="prog"><i id="fwBar"></i></div>
     </div>
   </div>
 </section>
 </main>
+</div>
 
 <!-- terminal, moved between the terminal and recovery pages -->
 <div id="termWrap" style="display:none">
@@ -466,7 +533,17 @@ const $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const q = v => "'" + String(v).replace(/'/g, "'\\''") + "'";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let info = {}, lastStatus = null;
+let info = {}, lastStatus = null, dashRetry = null;
+// ---------- theme ----------
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  $('#themeBtn').textContent = t === 'dark' ? 'light' : 'dark';
+  document.querySelector('meta[name=theme-color]').content = t === 'dark' ? '#1f1f21' : '#3a3a3c';
+  const x = window._xterm;  // not window.term: that's the #term element (named access)
+  if (x) x.options.theme = { ...x.options.theme, background: t === 'dark' ? '#060606' : '#0c0c0c' };
+}
+applyTheme(localStorage.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('#themeBtn').onclick = () => { localStorage.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; applyTheme(localStorage.theme); };
 
 function toast(msg, bad) {
   const t = $('#toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.style.display = 'block';
@@ -500,11 +577,11 @@ function led(id, cls) { $(id).className = cls || ''; }
 let curTab = 'dash';
 function showTab(t) {
   curTab = t;
-  $$('#nav .key').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  $$('#nav .nk').forEach(b => b.classList.toggle('on', b.dataset.t === t));
   $$('main section').forEach(s => s.classList.toggle('on', s.id === t || s.id === t + '-s'));
   if (t === 'term' || t === 'boot') {
     const slot = t === 'term' ? '#slotTerm' : '#slotBoot';
-    $(slot).appendChild($('#termWrap')); $('#termWrap').style.display = 'block'; termOpen();
+    $(slot).appendChild($('#termWrap')); $('#termWrap').style.display = 'flex'; termOpen();
   }
   if (t === 'pon' && !ponLoaded) ponLoad();
   if (t === 'lan') { lanRefresh(); if (!lanIpLoaded) lanIpLoad(); }
@@ -513,7 +590,9 @@ function showTab(t) {
   if (t === 'dash' && !lastStatus) dashRefresh(true);
   history.replaceState(null, '', '#' + t);
 }
-$$('#nav .key').forEach(b => b.onclick = () => showTab(b.dataset.t));
+$$('#nav .nk').forEach(b => b.onclick = () => { showTab(b.dataset.t); document.body.classList.remove('menu'); });
+$('#menuBtn').onclick = e => { e.stopPropagation(); document.body.classList.toggle('menu'); };
+document.addEventListener('click', e => { if (!e.target.closest('#nav')) document.body.classList.remove('menu'); });
 $$('[data-cmd]').forEach(b => b.onclick = () => busy(b, () => shOut(b.dataset.cmd, b.closest('section').id === 'pon' ? '#ponOut' : '#cmdOut')));
 
 // ---------- header ----------
@@ -562,13 +641,20 @@ $('#maintOn').onclick = async () => { await api('/api/mode', { raw: 1 }); toast(
 // ---------- 01 status ----------
 const ONU_STATES = { 1: 'initial', 2: 'standby', 3: 'serial number', 4: 'ranging', 5: 'operation', 6: 'intermittent los', 7: 'emergency stop' };
 $('#dCells').innerHTML = [1,2,3,4,5,6,7].map(i => `<div data-s="${i}">O${i}</div>`).join('');
-$('#dMeter').insertAdjacentHTML('beforeend', [-30,-25,-20,-15,-10,-5].map(v => `<span class="tk" style="left:${(v + 32) / 29 * 100}%">${v}</span>`).join(''));
+$('#dVbar').innerHTML = '<i></i>'.repeat(14);
 function dbm(nw) { nw = +nw; if (!isFinite(nw) || nw <= 0) return null; return 10 * Math.log10(nw / 1e6); }
 function rxCls(v) { if (v === null || v > -8 || v < -28) return 'r'; if (v < -25) return 'y'; return 'g'; }
 function flat(o, p = '', out = []) { if (o && typeof o === 'object') { for (const k in o) flat(o[k], p ? p + '.' + k : k, out); } else out.push([p, o]); return out; }
 async function dashRefresh(manual) {
   const r = await sh('sh /tmp/owr.sh status', { bg: !manual, timeout: 40 });
-  if (!r.ok) { if (manual || !/terminal|busy|maintenance/.test(r.err)) $('#dashTime').textContent = 'error · ' + r.err; return; }
+  if (!r.ok) {
+    const waiting = /boot|busy|queue/.test(r.err);
+    if (manual || !/terminal|busy|maintenance/.test(r.err)) $('#dashTime').textContent = /boot/.test(r.err) ? 'onu booting · retrying' : 'error · ' + r.err;
+    if (waiting && !lastStatus) { $('#dStateTxt').textContent = /boot/.test(r.err) ? 'onu is booting…' : 'console busy…'; }
+    clearTimeout(dashRetry);
+    if (waiting && curTab === 'dash') dashRetry = setTimeout(() => dashRefresh(true), 5000);
+    return;
+  }
   const s = sections(r.out); lastStatus = s;
   $('#dashTime').textContent = 'updated ' + new Date().toLocaleTimeString();
   const om = pj(s.omci) || {}; const st = om.status || om;
@@ -578,7 +664,7 @@ async function dashRefresh(manual) {
   let state = st.state;
   if (state === undefined) { const m = (s.health || '').match(/onu_state:\s*(\d+)/); if (m) state = +m[1]; }
   const sOk = state == 5;
-  $('#dState').innerHTML = state !== undefined ? `<span class="${sOk ? 'g' : 'o'}">O${state}</span>` : '--';
+  $('#dState').innerHTML = state !== undefined ? `<span class="${sOk ? 'cb' : 'co'}">O${state}</span>` : '--';
   $('#dStateTxt').textContent = ONU_STATES[state] || 'no omci data';
   $$('#dCells div').forEach(d => { const on = d.dataset.s == state; d.className = on ? 'on' + (sOk ? ' ok' : '') : ''; });
   $('#dMode').textContent = xp.mode || 'gpon';
@@ -595,18 +681,22 @@ async function dashRefresh(manual) {
   ]);
 
   const rx = dbm(st.bosa_rx_power_nw ?? ddm.rx_nw), tx = dbm(st.bosa_tx_power_nw ?? ddm.tx_nw);
-  $('#dRx').innerHTML = rx === null ? '<span class="r">no light</span>' : `<span class="${rxCls(rx)}">${rx.toFixed(2)}</span><small>dBm</small>`;
-  $('#dTx').innerHTML = tx === null ? '<span class="r">off</span>' : `${tx.toFixed(2)}<small>dBm</small>`;
-  $('#dPt').style.left = rx === null ? '-10px' : Math.max(0, Math.min(100, (rx + 32) / 29 * 100)) + '%';
+  $('#dRx').innerHTML = rx === null ? '<span class="cr">los</span>' : `<span class="${{ g: 'cw', y: 'co', r: 'cr' }[rxCls(rx)]}">${rx.toFixed(1)}</span><small>dBm</small>`;
+  $('#dTx').innerHTML = tx === null ? '<span style="color:var(--oled-mute)">off</span>' : `${tx.toFixed(1)}<small>dBm</small>`;
+  $('#roTemp').innerHTML = (st.bosa_temperature_mc ?? ddm.temp_mc) !== undefined ? ((st.bosa_temperature_mc ?? ddm.temp_mc) / 1000).toFixed(1) + '<small>°c</small>' : '--';
+  $('#roVcc').innerHTML = (st.bosa_voltage_uv ?? ddm.vcc_uv) !== undefined ? ((st.bosa_voltage_uv ?? ddm.vcc_uv) / 1e6).toFixed(2) + '<small>v</small>' : '--';
+  const lit = rx === null ? 0 : Math.max(1, Math.min(14, Math.round((rx + 32) / 26 * 14)));
+  $$('#dVbar i').forEach((el, i) => { el.className = i < lit ? (i >= 11 || rx < -27 ? 'on hot' : 'on') : ''; });
   const temp = st.bosa_temperature_mc ?? ddm.temp_mc, vcc = st.bosa_voltage_uv ?? ddm.vcc_uv, bias = st.bosa_bias_ua ?? ddm.bias_ua;
   kv('#dOptKv', [
     ['temp', temp !== undefined ? (temp / 1000).toFixed(1) + ' °C' : undefined],
     ['vcc', vcc !== undefined ? (vcc / 1e6).toFixed(2) + ' V' : undefined],
     ['bias', bias !== undefined ? (bias / 1000).toFixed(1) + ' mA' : undefined],
-    ['alarms', Array.isArray(st.bosa_alarms) ? (st.bosa_alarms.join(', ') || 'none') : st.bosa_alarms]
+    ['alarms', Array.isArray(st.bosa_alarms) ? (st.bosa_alarms.join(', ') || 'none') : st.bosa_alarms ? '0x' + Number(st.bosa_alarms).toString(16) : 'none']
   ]);
 
   const lanLines = (s.lan || '').trim().split('\n'); const mem = sys.memory || {};
+  if (sys.uptime) { const u = sys.uptime; $('#roUp').innerHTML = u >= 86400 ? Math.floor(u / 86400) + '<small>d</small> ' + Math.floor(u % 86400 / 3600) + '<small>h</small>' : u >= 3600 ? Math.floor(u / 3600) + '<small>h</small> ' + Math.floor(u % 3600 / 60) + '<small>m</small>' : Math.floor(u / 60) + '<small>min</small>'; }
   kv('#dSys', [
     ['model', board.model], ['firmware', board.release && board.release.description], ['kernel', board.kernel],
     ['uptime', sys.uptime ? dur(sys.uptime) : undefined],
@@ -614,7 +704,7 @@ async function dashRefresh(manual) {
     ['memory', mem.total ? bytes(mem.total - (mem.available || mem.free)) + ' / ' + bytes(mem.total) : undefined],
     ['lan ip', lanLines[0]]
   ]);
-  if (board.model) $('#onuName').textContent = board.model.toLowerCase();
+  if (board.model) $('#onuName').textContent = board.model + ' · ' + (xp.mode || 'gpon');
 
   const rows = (s.links || '').trim().split('\n').filter(Boolean).map(l => l.split(' '));
   $('#dLinks').innerHTML = rows.map(([n, op, car, sp, dup, rxb, txb, mac]) => {
@@ -749,6 +839,8 @@ async function termOpen() {
       term.open($('#term'));
       term.onData(d => wsSend(d));
       window.addEventListener('resize', () => fit && fit.fit());
+      new ResizeObserver(() => { try { fit.fit(); } catch (e) {} }).observe($('#term'));
+      window._xterm = term;
     } catch (e) {
       term = null; $('#term').style.display = 'none'; $('#termFallback').style.display = 'block';
     }
@@ -985,7 +1077,7 @@ $('#fwBtn').onclick = () => {
   setInterval(() => { if (!document.hidden) pollInfo(); }, 4000);
   const want = location.hash.slice(1);
   if (info.setupNeeded) showTab('setup');
-  else if (want && $$('#nav .key').some(b => b.dataset.t === want)) showTab(want);
+  else if (want && $$('#nav .nk').some(b => b.dataset.t === want)) showTab(want);
   else showTab('dash');
 })();
 </script>
