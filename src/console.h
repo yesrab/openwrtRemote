@@ -47,5 +47,9 @@ void cancelCatch();
 bool helperB64();
 // only from inside a raw job (console task): re-checks the RX line, true if something drives it
 bool lineProbe();
+// only from inside a raw job: press Enter on normal and swapped pins to find reversed TX/RX
+String wiringDetect(bool allowFix);
+// only from inside a raw job: swap RX/TX pins (saved)
+void swapPins();
 void forceRelogin();
 }  // namespace Console

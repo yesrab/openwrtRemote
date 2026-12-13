@@ -130,6 +130,19 @@ If the Wi-Fi is unreachable for 60 s, the setup AP comes back. It keeps trying y
 
 ## Notes and troubleshooting
 
+* **Reversed TX/RX detection:** the ESP can route its UART to any pin, so swapped wires don't
+  need resoldering.
+  * *Passive check:* when nothing drives RX, the ESP briefly releases its TX pin. If the ONU is
+    holding that pin high, its TX is wired to our TX, and the link shows as `tx/rx reversed?`.
+  * *Active check:* it presses Enter on the normal pins. If nothing answers, it tries again with the
+    pins swapped at the weakest drive strength (about 5 mA), so a wrong guess can't fight the ONU's
+    output with real current.
+  * If the ONU only answers on swapped pins, it's reversed. With **auto-fix reversed TX/RX**
+    (Setup, on by default) the pins are swapped in software and saved, and a banner tells you.
+    Otherwise use **detect wiring** or **swap tx/rx**.
+  * This runs automatically when the link looks reversed or silent, but never in maintenance mode,
+    because Enter repeats the last U-Boot command.
+  * A 330 Ω to 1 kΩ series resistor on each signal wire is a good idea anyway.
 * **UART link detection:** the header LED **uart** shows one of four states:
   * `ok`: data is coming from the ONU.
   * `silent`: the line is driven but nothing has been heard. TX/RX may be swapped, or the ONU is

@@ -164,6 +164,7 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
   <button class="key" data-t="setup"><em>09</em>setup</button>
 </nav>
 <div class="banner" id="linkBanner" style="background:#ffd9cf">onu not detected on the uart: <span id="linkWhy"></span><span class="grow"></span><button class="key sm bk" onclick="showTab('setup')">check</button></div>
+<div class="banner" id="revBanner" style="background:#ffd9cf"><span id="revWhy"></span><span class="grow"></span><button class="key sm or" id="revFix">fix in software</button><button class="key sm bk" onclick="showTab('setup')">details</button></div>
 <div class="banner" id="maintBanner">maintenance mode on: automatic console use is paused <span class="grow"></span><button class="key sm bk" id="maintOff">exit</button></div>
 <main>
 
@@ -410,7 +411,8 @@ details summary{cursor:pointer;font-size:10px;letter-spacing:.14em;text-transfor
       <label class="chk"><input type="checkbox" name="luciCache" id="sCache">cache luci static files</label>
       <div class="mh" style="margin-top:14px"><span class="n">↯</span><span class="t">uart link</span><span class="m" id="linkState">?</span></div>
       <div class="kv" id="linkKv"></div>
-      <div class="row"><button type="button" class="key sm bk" id="linkTest">test link</button></div>
+      <div class="row"><button type="button" class="key sm bk" id="linkTest">test link</button><button type="button" class="key sm" id="wireDetect">detect wiring</button><button type="button" class="key sm" id="wireSwap">swap tx/rx</button></div>
+      <label class="chk"><input type="checkbox" name="autoSwap" id="sSwap">auto-fix reversed tx/rx in software</label>
       <pre id="linkOut" style="display:none"></pre>
     </div>
   </div>
@@ -526,17 +528,28 @@ async function pollInfo() {
   led('#lWifi', r.wifi.sta ? 'g' : r.wifi.ap ? 'o' : 'r');
   $('#tWifi').textContent = r.wifi.sta ? `${r.wifi.ssid} ${r.wifi.rssi}dBm` : r.wifi.ap ? 'ap ' + r.wifi.apName : 'offline';
   $('#maintBanner').classList.toggle('on', !!c.raw);
-  const LINK = { alive: ['g', 'uart ok'], silent: ['y', 'uart silent'], garbled: ['o', 'uart garbled'], unplugged: ['r', 'uart unplugged'] };
+  const LINK = { alive: ['g', 'uart ok'], silent: ['y', 'uart silent'], garbled: ['o', 'uart garbled'], unplugged: ['r', 'uart unplugged'],
+    reversed: ['r', 'tx/rx reversed'], 'reversed?': ['r', 'tx/rx reversed?'] };
+  const rev = c.link === 'reversed' || c.link === 'reversed?';
+  $('#revBanner').classList.toggle('on', rev || (c.swapFixed && !sessionStorage.swapAck));
+  $('#revFix').style.display = rev ? '' : 'none';
+  $('#revWhy').textContent = c.link === 'reversed' ? 'tx/rx reversed: the onu only answers with the wires swapped'
+    : c.link === 'reversed?' ? `tx/rx look reversed: gpio${c.txPin} (our tx) is being driven by the onu`
+    : `tx/rx were reversed: fixed in software (now rx=gpio${c.rxPin}, tx=gpio${c.txPin}). Rewire if you like, then press swap tx/rx.`;
+  if (!rev && c.swapFixed) $('#revBanner').onclick = () => { sessionStorage.swapAck = 1; $('#revBanner').classList.remove('on'); };
   const L = LINK[c.link] || ['', 'uart ?'];
   led('#lLink', L[0]); $('#tLink').textContent = L[1];
   $('#linkBanner').classList.toggle('on', c.link === 'unplugged');
   $('#linkWhy').textContent = `no signal on rx gpio${c.rxPin}: cable unplugged, onu powered off, or tx/rx swapped`;
-  const why = {
+  let why = {
     alive: 'receiving data from the onu',
     silent: 'line is driven but nothing heard: check tx/rx are not swapped, then press test link',
     garbled: `${c.garbled}% unreadable bytes: wrong baud rate? (vsol default 115200)`,
-    unplugged: 'rx line floats low: check gnd + onu tx → esp rx, and that the onu is on'
+    unplugged: 'rx line floats low: check gnd + onu tx → esp rx, and that the onu is on',
+    reversed: 'onu answers only with tx/rx swapped: press detect wiring with auto-fix on, or swap the wires',
+    'reversed?': 'our tx pin is driven from outside: onu tx is probably on esp tx. press detect wiring'
   }[c.link] || '';
+  if (c.swapFixed) why += ' · pins swapped in software';
   $('#linkState').textContent = c.link || '?';
   kv('#linkKv', [['state', `<span class="${c.link === 'alive' ? 'ok' : c.link === 'unplugged' ? 'bad' : 'warn'}">${esc(c.link)}</span>`, true],
     ['last rx', c.lastRxAgo < 0 ? 'never' : dur(c.lastRxAgo / 1000) + ' ago'], ['hint', why]]);
@@ -894,13 +907,24 @@ $('#linkTest').onclick = e => busy(e.target, async () => {
   o.textContent = verdict + (r.sample ? '\n\n' + r.sample.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '') : '');
   pollInfo();
 });
+async function wireCall(path, data) {
+  if (info.console && info.console.raw && !confirm('Maintenance mode is on: this presses Enter on the console, which repeats the last U-Boot command. Continue?')) return;
+  const o = $('#linkOut'); o.style.display = 'block'; o.textContent = 'testing…';
+  const r = await api(path, data);
+  o.textContent = r.ok ? r.msg : 'error: ' + r.err;
+  toast(r.ok ? r.msg : r.err, !r.ok || /revers|no answer/.test(r.msg) && !/fixed/.test(r.msg));
+  await pollInfo(); fillSetup();
+}
+$('#wireDetect').onclick = e => busy(e.target, () => wireCall('/api/wiring/detect', $('#sSwap').checked ? { fix: 1 } : {}));
+$('#wireSwap').onclick = e => busy(e.target, () => wireCall('/api/wiring/swap', {}));
+$('#revFix').onclick = e => { e.stopPropagation(); busy(e.target, () => wireCall('/api/wiring/detect', { fix: 1 })); };
 $('#setImport').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
   let o; try { o = JSON.parse(await f.text()); } catch (x) { toast('not a settings file', 1); return; }
   if (!confirm('Import settings from ' + f.name + '? The remote restarts if Wi-Fi or UART settings change.')) return;
   const d = { flags: '1' };
   for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
-  for (const k of ['lowTxPower','quietKernel','luciCache']) if (o[k]) d[k] = '1';
+  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap']) if (o[k]) d[k] = '1';
   if (!o.adminPass) d.adminPassClear = '1';
   if (!o.onuPass) d.onuPassClear = '1';
   const r = await api('/api/settings', d);
@@ -911,6 +935,7 @@ function fillSetup() {
   const c = info.cfg; if (!c) return;
   $('#sSsid').value = c.ssid; $('#sHost').value = c.hostname; $('#sAU').value = c.adminUser; $('#sOU').value = c.onuUser;
   $('#sBaud').value = c.baud; $('#sRx').value = c.rxPin; $('#sTx').value = c.txPin;
+  $('#sSwap').checked = c.autoSwap;
   $('#sLowTx').checked = c.lowTxPower; $('#sQuiet').checked = c.quietKernel; $('#sCache').checked = c.luciCache;
   $('#wpHint').textContent = c.ssid ? '· empty = keep' : '';
   $('#apHint').innerHTML = c.adminPassSet ? '· set, empty = keep' : '<span class="bad">· not set: anyone on your lan gets a root shell</span>';

@@ -139,7 +139,7 @@ static String infoJson() {
        jsonEscape(cfg.onuUser) + "\",\"onuPassSet\":" + (cfg.onuPass.length() ? "true" : "false") +
        ",\"baud\":" + String(cfg.baud) + ",\"rxPin\":" + String(cfg.rxPin) + ",\"txPin\":" + String(cfg.txPin) +
        ",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") + ",\"quietKernel\":" +
-       (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" + (cfg.luciCache ? "true" : "false") +
+       (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" + (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
        ",\"ssid\":\"" + jsonEscape(cfg.ssid) + "\"}";
   s += "}";
   return s;
@@ -179,6 +179,7 @@ static void handleSettings(AsyncWebServerRequest* r) {
     cfg.lowTxPower = r->hasParam("lowTxPower", true);
     cfg.quietKernel = r->hasParam("quietKernel", true);
     cfg.luciCache = r->hasParam("luciCache", true);
+    cfg.autoSwap = r->hasParam("autoSwap", true);
   }
   if (!cfg.hostname.length()) cfg.hostname = "openwrt-remote";
   saveSettings();
@@ -301,6 +302,34 @@ void begin() {
 
   // settings backup (includes passwords: it's behind the admin login). Re-import by
   // posting the same fields to /api/settings, which the Setup page does for you.
+  // reversed TX/RX: detect (fix=1 swaps in software when found) / swap manually
+  auto wiringRoute = [](AsyncWebServerRequest* r, bool swap) {
+    if (!checkAuth(r)) return;
+    bool fix = r->hasParam("fix", true);
+    auto* j = new Job();
+    j->raw = [j, swap, fix](HardwareSerial&) {
+      if (swap) {
+        Console::swapPins();
+        j->out = "swapped: now RX=GPIO" + String(cfg.rxPin) + " TX=GPIO" + String(cfg.txPin);
+      } else {
+        j->out = Console::wiringDetect(fix);
+      }
+    };
+    AsyncWebServerRequestPtr ptr = r->pause();
+    j->done = [ptr](Job* job) {
+      if (auto rq = ptr.lock())
+        sendJson(rq.get(), 200, "{\"ok\":true,\"msg\":\"" + jsonEscape(job->out) + "\",\"rxPin\":" +
+                                    String(cfg.rxPin) + ",\"txPin\":" + String(cfg.txPin) + "}");
+    };
+    String why;
+    if (!Console::submit(j, &why)) {
+      delete j;
+      if (auto rq = ptr.lock()) sendJson(rq.get(), 503, "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
+    }
+  };
+  server.on("/api/wiring/detect", HTTP_POST, [wiringRoute](AsyncWebServerRequest* r) { wiringRoute(r, false); });
+  server.on("/api/wiring/swap", HTTP_POST, [wiringRoute](AsyncWebServerRequest* r) { wiringRoute(r, true); });
+
   server.on("/api/settings/export", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
     String s = "{\"ssid\":\"" + jsonEscape(cfg.ssid) + "\",\"wifiPass\":\"" + jsonEscape(cfg.wifiPass) +
@@ -310,7 +339,8 @@ void begin() {
                "\",\"baud\":\"" + String(cfg.baud) + "\",\"rxPin\":\"" + String(cfg.rxPin) + "\",\"txPin\":\"" +
                String(cfg.txPin) + "\",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") +
                ",\"quietKernel\":" + (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" +
-               (cfg.luciCache ? "true" : "false") + ",\"fw\":\"" FW_VERSION "\"}";
+               (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
+               ",\"fw\":\"" FW_VERSION "\"}";
     AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", s);
     resp->addHeader("Content-Disposition", "attachment; filename=\"openwrt-remote-settings.json\"");
     r->send(resp);

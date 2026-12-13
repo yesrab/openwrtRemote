@@ -125,6 +125,7 @@ static volatile uint32_t catchUntil = 0;
 static uint32_t nextId = 1;
 
 static const int QLEN = 24;
+static void setErr(const String& e);
 
 // ---- UART link detection ----------------------------------------------------
 // An idle UART line is driven HIGH by the sender. With the RX pin briefly switched to
@@ -136,8 +137,8 @@ static uint32_t nextPoke = 4000;
 static volatile uint8_t garbledPct = 0;
 static uint16_t gTotal = 0, gBad = 0;
 
-static bool probeLine() {
-  gpio_num_t p = (gpio_num_t)cfg.rxPin;
+static bool probePin(int pin) {
+  gpio_num_t p = (gpio_num_t)pin;
   gpio_pullup_dis(p);
   gpio_pulldown_en(p);
   delayMicroseconds(200);
@@ -149,6 +150,89 @@ static bool probeLine() {
   gpio_pulldown_dis(p);
   gpio_pullup_en(p);
   return high >= 2;
+}
+static bool probeLine() { return probePin(cfg.rxPin); }
+
+// ---- reversed TX/RX detection -------------------------------------------------
+// wiring: 0 unknown, 1 normal (ONU answered on the configured pins), 2 reversed (answered only
+// with the pins swapped), 3 suspected reversed (RX floats but our TX pin is driven from outside)
+static volatile uint8_t wiring = 0;
+static volatile bool swapFixed = false;   // we swapped the pins in software
+static uint32_t lastTxProbe = 0;
+static uint32_t nextAutoDetect = 6000;
+static uint8_t autoDetectFails = 0;
+
+// Our TX pin, released for a moment: is something else driving it? (only called while RX
+// floats, so in correct wiring the ONU is off/unplugged and the glitch reaches nobody)
+static bool probeTxDriven() {
+  gpio_num_t t = (gpio_num_t)cfg.txPin;
+  U.flush();
+  gpio_set_direction(t, GPIO_MODE_INPUT);
+  bool d = probePin(cfg.txPin);
+  U.setPins(cfg.rxPin, cfg.txPin);  // give the pin back to the UART
+  return d;
+}
+
+static void restorePins() {
+  U.setPins(cfg.rxPin, cfg.txPin);
+  gpio_set_drive_capability((gpio_num_t)cfg.txPin, GPIO_DRIVE_CAP_2);
+  gpio_set_drive_capability((gpio_num_t)cfg.rxPin, GPIO_DRIVE_CAP_2);
+}
+
+// press Enter using the given pins and listen for anything coming back
+static bool answersOn(int rx, int tx, bool weak) {
+  U.flush();
+  U.setPins(rx, tx);
+  // weakest drive: if this guess is wrong we'd be pushing against the ONU's TX output
+  if (weak) gpio_set_drive_capability((gpio_num_t)tx, GPIO_DRIVE_CAP_0);
+  vTaskDelay(pdMS_TO_TICKS(20));
+  while (U.read() >= 0) {
+  }
+  U.print("\r");
+  U.flush();
+  int n = 0;
+  uint32_t t = millis();
+  while (millis() - t < 800) {
+    int c = U.read();
+    if (c < 0) {
+      vTaskDelay(2);
+      continue;
+    }
+    if (c != 0 && c != 0xFF) n++;
+  }
+  return n > 0;
+}
+
+// full test; result in `wiring`. Returns a human readable verdict.
+static String detectWiring(bool allowFix) {
+  int rx = cfg.rxPin, tx = cfg.txPin;
+  if (answersOn(rx, tx, false)) {
+    restorePins();
+    wiring = 1;
+    lastRx = millis();
+    return "ok: the ONU answers on RX=GPIO" + String(rx) + " TX=GPIO" + String(tx);
+  }
+  bool rev = answersOn(tx, rx, true);
+  restorePins();
+  if (!rev) {
+    wiring = 0;
+    return "no answer on either pin order: ONU off, still booting, GND missing or wrong baud";
+  }
+  wiring = 2;
+  if (allowFix) {
+    cfg.rxPin = tx;
+    cfg.txPin = rx;
+    saveSettings();
+    restorePins();
+    swapFixed = true;
+    wiring = 1;
+    sessionReady = false;
+    lastRx = millis();
+    lineDriven = true;
+    setErr("TX/RX were reversed: swapped in software");
+    return "reversed wiring: fixed in software, now RX=GPIO" + String(cfg.rxPin) + " TX=GPIO" + String(cfg.txPin);
+  }
+  return "reversed wiring: the ONU answers only with TX/RX swapped (swap the wires or press 'swap pins')";
 }
 
 static void updateLine(bool force) {
@@ -167,6 +251,15 @@ static void updateLine(bool force) {
     }
   }
   lineDriven = d;
+  if (d) {
+    if (wiring == 3) wiring = 0;
+  } else if (wiring == 1 || wiring == 2) {
+    wiring = 0;  // cable pulled: forget the old verdict
+  } else if (millis() - lastTxProbe > 10000) {
+    lastTxProbe = millis();
+    if (probeTxDriven()) wiring = 3;
+    else if (wiring == 3) wiring = 0;
+  }
 }
 
 // rough "is this text?" meter: lots of control/high bytes means wrong baud rate
@@ -181,6 +274,8 @@ static void noteByte(uint8_t c) {
 }
 
 static const char* linkState() {
+  if (wiring == 2) return "reversed";
+  if (wiring == 3) return "reversed?";
   if (linePlugChecked && !lineDriven) return "unplugged";
   if (lastRx && millis() - lastRx < 180000) return garbledPct > 30 ? "garbled" : "alive";
   return "silent";
@@ -365,7 +460,8 @@ static bool initSession(String& err) {
 static bool ensureShell(String& err) {
   updateLine(true);
   if (!lineDriven) {
-    err = "ONU not connected: no signal on RX GPIO" + String(cfg.rxPin) + " (unplugged, ONU off, or TX/RX swapped)";
+    err = wiring == 3 ? "TX/RX look reversed: run 'detect wiring' in Setup"
+                      : "ONU not connected: no signal on RX GPIO" + String(cfg.rxPin) + " (unplugged, ONU off, or TX/RX swapped)";
     stateStr = "unplugged";
     return false;
   }
@@ -594,6 +690,16 @@ static void consoleTask(void*) {
     }
     if (idle) {
       updateLine(false);
+      // automatic wiring check: when the ONU looks reversed, or is wired but silent
+      bool silent = lineDriven && (!lastRx || millis() - lastRx > 30000);
+      if ((wiring == 3 || (silent && wiring != 1)) && !rawOn && !catching &&
+          (int32_t)(millis() - nextAutoDetect) > 0 && (int32_t)(quietUntil - millis()) <= 0 &&
+          (!termClients || termClients() == 0)) {
+        String v = detectWiring(cfg.autoSwap);
+        Serial.println("[uart] " + v);
+        autoDetectFails = wiring == 1 ? 0 : (autoDetectFails < 6 ? autoDetectFails + 1 : 6);
+        nextAutoDetect = millis() + 30000UL * (1 + autoDetectFails * 2);  // back off while nobody answers
+      }
       if (!lineDriven) {
         stateStr = "unplugged";
       } else if (!strcmp(stateStr, "unplugged")) {
@@ -670,6 +776,19 @@ void setTermOutput(std::function<void(const uint8_t*, size_t)> out, std::functio
 
 bool helperB64() { return b64Mode; }
 
+String wiringDetect(bool allowFix) { return detectWiring(allowFix); }
+
+void swapPins() {
+  int t = cfg.rxPin;
+  cfg.rxPin = cfg.txPin;
+  cfg.txPin = t;
+  saveSettings();
+  restorePins();
+  swapFixed = !swapFixed;
+  wiring = 0;
+  sessionReady = false;
+}
+
 bool lineProbe() {
   updateLine(true);
   return lineDriven;
@@ -729,6 +848,12 @@ String statusJson() {
   s += garbledPct;
   s += ",\"rxPin\":";
   s += cfg.rxPin;
+  s += ",\"wiring\":\"";
+  s += wiring == 1 ? "normal" : wiring == 2 ? "reversed" : wiring == 3 ? "suspect" : "unknown";
+  s += "\",\"swapFixed\":";
+  s += swapFixed ? "true" : "false";
+  s += ",\"txPin\":";
+  s += cfg.txPin;
   s += ",\"raw\":";
   s += rawOn ? "true" : "false";
   s += ",\"catching\":";

@@ -23,6 +23,7 @@ struct Settings {
   bool lowTxPower;     // many C3 Super Mini boards only associate with reduced TX power
   bool quietKernel;    // run "dmesg -n 1" after login so kernel logs don't corrupt transfers
   bool luciCache;      // cache /luci-static files in flash
+  bool autoSwap;       // reversed TX/RX detected -> swap the pins in software and save
 };
 
 extern Settings cfg;

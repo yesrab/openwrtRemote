@@ -20,6 +20,7 @@ void loadSettings() {
   cfg.lowTxPower  = prefs.getBool("lowtx", true);
   cfg.quietKernel = prefs.getBool("quiet", true);
   cfg.luciCache   = prefs.getBool("lcache", true);
+  cfg.autoSwap    = prefs.getBool("aswap", true);
   prefs.end();
   if (cfg.apPass.length() < 8) cfg.apPass = "openwrt123";
 }
@@ -40,6 +41,7 @@ void saveSettings() {
   prefs.putBool("lowtx", cfg.lowTxPower);
   prefs.putBool("quiet", cfg.quietKernel);
   prefs.putBool("lcache", cfg.luciCache);
+  prefs.putBool("aswap", cfg.autoSwap);
   prefs.end();
 }
 
