@@ -1,0 +1,351 @@
+#include "web.h"
+#include <ESPAsyncWebServer.h>
+#include <LittleFS.h>
+#include <Update.h>
+#include <WiFi.h>
+#include "console.h"
+#include "proxy.h"
+#include "settings.h"
+#include "util.h"
+#include "web_ui.h"
+#include "wifi_mgr.h"
+#include "xfer.h"
+
+static AsyncWebServer server(80);
+static AsyncWebSocket ws("/ws");
+static uint32_t rebootAt = 0;
+static bool updateOk = false;
+
+#ifndef FW_VERSION
+#define FW_VERSION "1.0.0"
+#endif
+
+// HTTP basic auth over the whole UI once an admin password is set
+static bool authed(AsyncWebServerRequest* r) {
+  if (!cfg.adminPass.length()) return true;
+  return r->authenticate(cfg.adminUser.c_str(), cfg.adminPass.c_str());
+}
+static bool checkAuth(AsyncWebServerRequest* r) {
+  if (authed(r)) return true;
+  r->requestAuthentication("OpenWrt Remote");
+  return false;
+}
+
+static void sendJson(AsyncWebServerRequest* r, int code, const String& body) {
+  AsyncWebServerResponse* resp = r->beginResponse(code, "application/json", body);
+  resp->addHeader("Cache-Control", "no-store");
+  r->send(resp);
+}
+
+static String jobJson(Job* j) {
+  String s = "{\"ok\":";
+  s += j->ok ? "true" : "false";
+  s += ",\"code\":";
+  s += j->exitCode;
+  s += ",\"truncated\":";
+  s += j->truncated ? "true" : "false";
+  s += ",\"err\":\"" + jsonEscape(j->err) + "\",\"out\":\"" + jsonEscape(j->out) + "\"}";
+  return s;
+}
+
+// POST /api/exec  cmd=<shell command>&timeout=<s>&bg=1
+static void handleExec(AsyncWebServerRequest* r) {
+  if (!checkAuth(r)) return;
+  if (!r->hasParam("cmd", true)) {
+    sendJson(r, 400, "{\"ok\":false,\"err\":\"missing cmd\"}");
+    return;
+  }
+  auto* j = new Job();
+  j->cmd = r->getParam("cmd", true)->value();
+  j->background = r->hasParam("bg", true);
+  j->usesHelper = j->cmd.startsWith("sh /tmp/owr.sh");
+  if (r->hasParam("timeout", true)) {
+    long t = r->getParam("timeout", true)->value().toInt();
+    if (t > 0 && t <= 600) j->timeoutMs = t * 1000;
+  }
+  AsyncWebServerRequestPtr ptr = r->pause();
+  j->done = [ptr](Job* job) {
+    if (auto rq = ptr.lock()) sendJson(rq.get(), 200, jobJson(job));
+  };
+  String why;
+  if (!Console::submit(j, &why)) {
+    delete j;
+    if (auto rq = ptr.lock()) sendJson(rq.get(), 503, "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
+  }
+}
+
+// POST /api/push?path=/tmp/x&mode=new|app   body: raw bytes (<= 16 KB per call)
+// Writes into a file on the ONU through the shell (base64 via ucode, or hex).
+static void handlePush(AsyncWebServerRequest* r) {
+  if (!checkAuth(r)) return;
+  String path = r->hasParam("path") ? r->getParam("path")->value() : "";
+  String mode = r->hasParam("mode") && r->getParam("mode")->value() == "new" ? "new" : "app";
+  size_t len = r->contentLength();
+  if (!path.startsWith("/") || path.length() > 200) {
+    sendJson(r, 400, "{\"ok\":false,\"err\":\"bad path\"}");
+    return;
+  }
+  if (len && !r->_tempObject) {
+    sendJson(r, 413, "{\"ok\":false,\"err\":\"chunk too large (max 16 KB)\"}");
+    return;
+  }
+  bool b64 = Console::helperB64();
+  String enc = b64 ? b64Encode((const uint8_t*)r->_tempObject, len) : hexEncode((const uint8_t*)r->_tempObject, len);
+  auto* j = new Job();
+  j->usesHelper = true;
+  j->timeoutMs = 60000;
+  j->pre.push_back("mkdir -p /tmp/owr; rm -f /tmp/owr/up");
+  if (!len) j->pre.push_back(": >/tmp/owr/up");
+  for (size_t i = 0; i < enc.length(); i += 380) j->pre.push_back("echo -n " + enc.substring(i, i + 380) + ">>/tmp/owr/up");
+  j->cmd = "sh /tmp/owr.sh put " + shellQuote(path) + " " + mode + " " + (b64 ? "b64" : "hex");
+  AsyncWebServerRequestPtr ptr = r->pause();
+  j->done = [ptr](Job* job) {
+    auto rq = ptr.lock();
+    if (!rq) return;
+    int p = job->out.indexOf("@@SIZE ");
+    long size = p >= 0 ? job->out.substring(p + 7).toInt() : -1;
+    bool ok = job->ok && job->exitCode == 0 && size >= 0;
+    sendJson(rq.get(), 200, String("{\"ok\":") + (ok ? "true" : "false") + ",\"size\":" + size + ",\"err\":\"" +
+                                jsonEscape(job->ok ? job->out : job->err) + "\"}");
+  };
+  String why;
+  if (!Console::submit(j, &why)) {
+    delete j;
+    if (auto rq = ptr.lock()) sendJson(rq.get(), 503, "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
+  }
+}
+
+static void storeBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+  if (total > 16 * 1024) return;
+  if (index == 0) {
+    if (r->_tempObject) free(r->_tempObject);
+    r->_tempObject = malloc(total + 1);
+  }
+  if (r->_tempObject && index + len <= total) memcpy((uint8_t*)r->_tempObject + index, data, len);
+}
+
+static String infoJson() {
+  String s = "{\"fw\":\"" FW_VERSION "\",\"uptime\":";
+  s += millis() / 1000;
+  s += ",\"heap\":";
+  s += ESP.getFreeHeap();
+  s += ",\"setupNeeded\":";
+  s += cfg.ssid.length() ? "false" : "true";
+  s += ",\"wifi\":" + WifiMgr::infoJson();
+  s += ",\"console\":" + Console::statusJson();
+  s += ",\"proxy\":" + Proxy::statsJson();
+  s += ",\"cfg\":{\"hostname\":\"" + jsonEscape(cfg.hostname) + "\",\"adminUser\":\"" + jsonEscape(cfg.adminUser) +
+       "\",\"adminPassSet\":" + (cfg.adminPass.length() ? "true" : "false") + ",\"onuUser\":\"" +
+       jsonEscape(cfg.onuUser) + "\",\"onuPassSet\":" + (cfg.onuPass.length() ? "true" : "false") +
+       ",\"baud\":" + String(cfg.baud) + ",\"rxPin\":" + String(cfg.rxPin) + ",\"txPin\":" + String(cfg.txPin) +
+       ",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") + ",\"quietKernel\":" +
+       (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" + (cfg.luciCache ? "true" : "false") +
+       ",\"ssid\":\"" + jsonEscape(cfg.ssid) + "\"}";
+  s += "}";
+  return s;
+}
+
+static void handleSettings(AsyncWebServerRequest* r) {
+  if (!checkAuth(r)) return;
+  auto arg = [r](const char* n, String& dst, bool keepIfEmpty = false) {
+    if (!r->hasParam(n, true)) return false;
+    String v = r->getParam(n, true)->value();
+    if (keepIfEmpty && !v.length()) return false;
+    dst = v;
+    return true;
+  };
+  String oldSsid = cfg.ssid, oldPass = cfg.wifiPass;
+  uint32_t oldBaud = cfg.baud;
+  int oldRx = cfg.rxPin, oldTx = cfg.txPin;
+  String oldHost = cfg.hostname;
+
+  arg("ssid", cfg.ssid);
+  arg("wifiPass", cfg.wifiPass, true);
+  if (r->hasParam("wifiPassClear", true)) cfg.wifiPass = "";
+  arg("hostname", cfg.hostname);
+  arg("adminUser", cfg.adminUser);
+  arg("adminPass", cfg.adminPass, true);
+  if (r->hasParam("adminPassClear", true)) cfg.adminPass = "";
+  String ap;
+  if (arg("apPass", ap, true) && ap.length() >= 8) cfg.apPass = ap;
+  arg("onuUser", cfg.onuUser);
+  arg("onuPass", cfg.onuPass, true);
+  if (r->hasParam("onuPassClear", true)) cfg.onuPass = "";
+  String v;
+  if (arg("baud", v) && v.toInt() >= 9600) cfg.baud = v.toInt();
+  if (arg("rxPin", v)) cfg.rxPin = v.toInt();
+  if (arg("txPin", v)) cfg.txPin = v.toInt();
+  if (r->hasParam("flags", true)) {  // checkboxes are only sent when ticked
+    cfg.lowTxPower = r->hasParam("lowTxPower", true);
+    cfg.quietKernel = r->hasParam("quietKernel", true);
+    cfg.luciCache = r->hasParam("luciCache", true);
+  }
+  if (!cfg.hostname.length()) cfg.hostname = "openwrt-remote";
+  saveSettings();
+  Console::forceRelogin();
+
+  bool reboot = cfg.ssid != oldSsid || cfg.wifiPass != oldPass || cfg.baud != oldBaud || cfg.rxPin != oldRx ||
+                cfg.txPin != oldTx || cfg.hostname != oldHost;
+  if (reboot) rebootAt = millis() + 1500;
+  sendJson(r, 200, String("{\"ok\":true,\"reboot\":") + (reboot ? "true" : "false") + "}");
+}
+
+static void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data,
+                      size_t len) {
+  if (type == WS_EVT_DATA) {
+    if (len) Console::termInput(data, len);
+  } else if (type == WS_EVT_CONNECT) {
+    const char* hello = "\r\n\x1b[36m[OpenWrt Remote] connected to the ONU console - press Enter\x1b[0m\r\n";
+    client->binary((const uint8_t*)hello, strlen(hello));
+  }
+}
+
+namespace Web {
+
+void begin() {
+  ws.onEvent(onWsEvent);
+  ws.setFilter([](AsyncWebServerRequest* r) { return authed(r); });
+  server.addHandler(&ws);
+  Xfer::begin(server);
+
+  Console::setTermOutput([](const uint8_t* d, size_t n) { ws.binaryAll(d, n); }, []() { return (size_t)ws.count(); });
+
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    AsyncWebServerResponse* resp = r->beginResponse(200, "text/html", INDEX_HTML_GZ, INDEX_HTML_GZ_LEN);
+    resp->addHeader("Content-Encoding", "gzip");
+    resp->addHeader("Cache-Control", "no-cache");
+    r->send(resp);
+  });
+
+  server.on("/api/info", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    sendJson(r, 200, infoJson());
+  });
+
+  server.on("/api/scan", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    sendJson(r, 200, WifiMgr::scanJson());
+  });
+
+  server.on("/api/exec", HTTP_POST, handleExec);
+  server.on("/api/settings", HTTP_POST, handleSettings);
+
+  server.on("/api/push", HTTP_POST, handlePush, nullptr, storeBody);
+
+  server.on("/api/pull", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    String path = r->hasParam("path") ? r->getParam("path")->value() : "";
+    if (!path.startsWith("/")) {
+      r->send(400, "text/plain", "bad path");
+      return;
+    }
+    Proxy::pull(r, path);
+  });
+
+  // maintenance mode: raw=1 stops all automatic console use
+  server.on("/api/mode", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    Console::setRawMode(r->hasParam("raw", true) && r->getParam("raw", true)->value() == "1");
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/uboot/catch", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    Console::catchUboot(r->hasParam("reboot", true));
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/uboot/cancel", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    Console::cancelCatch();
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    rebootAt = millis() + 800;
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/factory-reset", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    factoryReset();
+    rebootAt = millis() + 800;
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/relogin", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    Console::forceRelogin();
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/cache/clear", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    Proxy::clearCache();
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  // firmware update (OTA) - upload the .pio/build/esp32c3/firmware.bin
+  server.on(
+      "/api/update", HTTP_POST,
+      [](AsyncWebServerRequest* r) {
+        if (!checkAuth(r)) return;
+        bool ok = updateOk && !Update.hasError();
+        sendJson(r, ok ? 200 : 500,
+                 ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"" + jsonEscape(Update.errorString()) + "\"}");
+        if (ok) rebootAt = millis() + 1500;
+      },
+      [](AsyncWebServerRequest* r, const String& filename, size_t index, uint8_t* data, size_t len, bool final) {
+        if (!authed(r)) return;
+        if (index == 0) {
+          updateOk = false;
+          Serial.printf("[ota] %s\n", filename.c_str());
+          if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) Update.printError(Serial);
+        }
+        if (Update.isRunning() && Update.write(data, len) != len) Update.printError(Serial);
+        if (final) {
+          updateOk = Update.end(true);
+          if (!updateOk) Update.printError(Serial);
+        }
+      });
+
+  // LuCI request bodies (JSON for /ubus etc.) land here
+  server.onRequestBody([](AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
+    if (Proxy::isProxyPath(r->url())) Proxy::bodyChunk(r, data, len, index, total);
+  });
+
+  server.onNotFound([](AsyncWebServerRequest* r) {
+    String url = r->url();
+    if (Proxy::isProxyPath(url)) {
+      if (!checkAuth(r)) return;
+      Proxy::handle(r);
+      return;
+    }
+    // captive portal: send everything else on the setup AP to the UI
+    if (WifiMgr::apActive() && r->client()->localIP() == WiFi.softAPIP()) {
+      r->redirect(String("http://") + WiFi.softAPIP().toString() + "/");
+      return;
+    }
+    r->send(404, "text/plain", "Not found");
+  });
+
+  Proxy::begin();
+  server.begin();
+}
+
+void loop() {
+  static uint32_t lastClean = 0;
+  if (millis() - lastClean > 1000) {
+    ws.cleanupClients();
+    lastClean = millis();
+  }
+  if (rebootAt && (int32_t)(millis() - rebootAt) > 0) {
+    Serial.println("[sys] rebooting");
+    delay(100);
+    ESP.restart();
+  }
+}
+
+}  // namespace Web

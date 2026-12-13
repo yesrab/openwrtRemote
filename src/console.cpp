@@ -1,0 +1,646 @@
+#include "console.h"
+#include "settings.h"
+#include "util.h"
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/stream_buffer.h>
+
+// ---------------------------------------------------------------------------
+// Helper script installed into the ONU's /tmp (RAM) on every new session.
+// Keep it free of TAB characters (the interactive ash line editor would try to
+// complete them) and keep lines short: busybox line editing is capped at 512.
+// ---------------------------------------------------------------------------
+#define HELPER_VER "OWR4"
+static const char HELPER[] = R"SH(#!/bin/sh
+# OpenWrt Remote helper, installed by the ESP32 serial bridge (lives in RAM)
+V=OWR4
+D=/tmp/owr
+mkdir -p $D
+if [ ! -f $D/uc ]; then
+  T=$(ucode -e 'print(b64enc(hexdec(ARGV[0])))' 6869 2>/dev/null)
+  [ "$T" = "aGk=" ] && echo 1 > $D/uc || echo 0 > $D/uc
+fi
+[ "$(cat $D/uc)" = 1 ] && UC=1 || UC=
+enc() {
+  if [ -n "$UC" ]; then
+    ucode -e 'let s=b64enc(require("fs").readfile(ARGV[0]) ?? "") ?? ""; for (let i=0; i<length(s); i+=96) print(substr(s,i,96), "\n");' "$1"
+  else
+    hexdump -ve '48/1 "%02x" "\n"' "$1"
+  fi
+}
+dec() {
+  if [ -n "$UC" ]; then
+    ucode -e 'print(hexdec(trim(require("fs").readfile(ARGV[0]) ?? "")));' "$1"
+  else
+    printf "$(sed 's/../\\x&/g' "$1")"
+  fi
+}
+req() {
+  dec $D/q > $D/qr
+  nc -w 30 127.0.0.1 ${1:-80} < $D/qr > $D/r 2>/dev/null
+  H=$(awk '{n+=length($0)+1} /^\r?$/{print n; exit}' $D/r)
+  [ -z "$H" ] && H=$(wc -c < $D/r)
+  head -c $H $D/r > $D/h
+  tail -c +$((H+1)) $D/r > $D/br
+  gzip -c $D/br > $D/b
+  [ -n "$UC" ] && echo "@@M b64" || echo "@@M hex"
+  echo "@@H $(wc -c < $D/h)"
+  enc $D/h
+  echo "@@B $(wc -c < $D/b) $(wc -c < $D/br)"
+  enc $D/b
+  echo "@@E"
+  rm -f $D/q $D/qr $D/r $D/h $D/br $D/b
+}
+put() {
+  if [ "$3" = b64 ]; then
+    ucode -e 'print(b64dec(trim(require("fs").readfile(ARGV[0]) ?? "")));' $D/up > $D/upd
+  else
+    dec $D/up > $D/upd
+  fi
+  if [ "$2" = new ]; then cat $D/upd > "$1"; else cat $D/upd >> "$1"; fi
+  R=$?
+  rm -f $D/up $D/upd
+  echo "@@SIZE $(wc -c < "$1")"
+  return $R
+}
+get() {
+  [ -f "$1" ] || { echo "@@ERR not a regular file: $1"; return 1; }
+  gzip -c "$1" > $D/b
+  [ -n "$UC" ] && echo "@@M b64" || echo "@@M hex"
+  echo "@@H 0"
+  echo "@@B $(wc -c < $D/b) $(wc -c < "$1")"
+  enc $D/b
+  echo "@@E"
+  rm -f $D/b
+}
+link() {
+  for i in lan1 lan2 pon0 br-lan; do
+    d=/sys/class/net/$i
+    [ -d $d ] || continue
+    echo "$i $(cat $d/operstate) $(cat $d/carrier 2>/dev/null || echo -) $(cat $d/speed 2>/dev/null || echo -) $(cat $d/duplex 2>/dev/null || echo -) $(cat $d/statistics/rx_bytes) $(cat $d/statistics/tx_bytes) $(cat $d/address)"
+  done
+}
+status() {
+  echo "##board"; ubus call system board 2>/dev/null
+  echo "##info"; ubus call system info 2>/dev/null
+  echo "##omci"; ubus call omci.agent status '{"device":0}' 2>/dev/null || ubus call omci.agent status 2>/dev/null
+  echo "##xpon"; ubus call xpon.public status 2>/dev/null
+  echo "##health"; cat /proc/gpon_health 2>/dev/null
+  echo "##links"; link
+  echo "##lan"; uci -q get network.lan.ipaddr; uci -q get uhttpd.main.redirect_https
+}
+case "$1" in
+  ver) [ -n "$UC" ] && echo "$V b64" || echo "$V hex" ;;
+  req) req "$2" ;;
+  put) put "$2" "$3" "$4" ;;
+  get) get "$2" ;;
+  status) status ;;
+  links) link ;;
+esac
+)SH";
+
+static HardwareSerial& U = Serial1;
+static QueueHandle_t jobQ;
+static QueueHandle_t doneQ;
+static StreamBufferHandle_t termIn;
+static std::function<void(const uint8_t*, size_t)> termOut;
+static std::function<size_t()> termClients;
+
+static volatile uint32_t lastTermInput = 0;
+static volatile uint32_t lastRx = 0;
+static volatile bool busy = false;
+static volatile bool sessionReady = false;
+static volatile bool wantRelogin = false;
+static volatile bool b64Mode = false;
+static const char* volatile stateStr = "unknown";
+static volatile uint32_t quietUntil = 0;
+static uint32_t jobsOk = 0, jobsFailed = 0;  // written by the console task only
+static char lastErr[96] = "";
+static volatile bool rawOn = false;
+static volatile bool catching = false;
+static volatile bool catchSpam = false;
+static volatile bool catchReboot = false;
+static volatile uint32_t catchUntil = 0;
+static uint32_t nextId = 1;
+
+static const int QLEN = 24;
+
+// rolling tail of received characters, for prompt matching
+static char tail[512];
+static size_t tailLen = 0;
+
+static void tailPush(char c) {
+  if (c == 0) c = '?';
+  if (tailLen >= sizeof(tail) - 1) {
+    memmove(tail, tail + 256, tailLen - 256);
+    tailLen -= 256;
+  }
+  tail[tailLen++] = c;
+  tail[tailLen] = 0;
+}
+static void tailClear() {
+  tailLen = 0;
+  tail[0] = 0;
+}
+
+static void setErr(const String& e) {
+  strlcpy(lastErr, e.c_str(), sizeof(lastErr));
+}
+
+static void drainInput(uint32_t quietMs, uint32_t maxMs = 1500) {
+  uint32_t start = millis(), last = millis();
+  while (millis() - start < maxMs) {
+    int c = U.read();
+    if (c >= 0) {
+      last = millis();
+      lastRx = last;
+      continue;
+    }
+    if (millis() - last >= quietMs) break;
+    vTaskDelay(1);
+  }
+}
+
+static int waitFor(const char* const* pats, int n, uint32_t timeoutMs) {
+  uint32_t dl = millis() + timeoutMs;
+  while ((int32_t)(dl - millis()) > 0) {
+    int c = U.read();
+    if (c < 0) {
+      vTaskDelay(2);
+      continue;
+    }
+    lastRx = millis();
+    tailPush((char)c);
+    for (int i = 0; i < n; i++)
+      if (strstr(tail, pats[i])) return i;
+  }
+  return -1;
+}
+
+static String lineBuf;
+
+// read one line (without CR/LF); false on timeout
+static bool readLine(String& line, uint32_t deadline) {
+  while ((int32_t)(deadline - millis()) > 0) {
+    int c = U.read();
+    if (c < 0) {
+      vTaskDelay(1);
+      continue;
+    }
+    lastRx = millis();
+    tailPush((char)c);
+    if (c == '\n') {
+      line = lineBuf;
+      lineBuf = "";
+      return true;
+    }
+    if (c == '\r') continue;
+    if (c == 0) c = '?';
+    lineBuf += (char)c;
+    if (lineBuf.length() > 4096) {
+      line = lineBuf;
+      lineBuf = "";
+      return true;
+    }
+  }
+  return false;
+}
+
+// type a raw line and wait until the shell has echoed it back
+static void sendPre(const String& l) {
+  U.print(l);
+  U.print("\r");
+  String dummy;
+  readLine(dummy, millis() + 1500);
+}
+
+static bool execWrapped(const String& cmd, uint32_t timeoutMs, const std::function<void(const String&)>& onLine,
+                        int& code, String& err) {
+  uint32_t id = nextId++;
+  String sMark = String("__OWR_S") + id + "__";
+  String eMark = String("__OWR_E") + id + "__";
+  String eEcho = String("__OWR_E\"\"") + id + "__";
+  code = -1;
+
+  // 1) sync: wait for the start marker, which also flushes the echo of anything typed before
+  lineBuf = "";
+  U.print(String("echo __OWR_S\"\"") + id + "__\r");
+  String l;
+  uint32_t dl = millis() + 8000;
+  bool synced = false;
+  while (readLine(l, dl)) {
+    if (l.indexOf(sMark) >= 0) {
+      synced = true;
+      break;
+    }
+  }
+  if (!synced) {
+    err = "no response from ONU shell";
+    return false;
+  }
+
+  // 2) the command runs in a subshell with stdin from /dev/null, so it can neither eat
+  //    the end marker nor hang waiting for input; the marker line is on its own line,
+  //    so a trailing '&' or '#' in the command cannot swallow it
+  U.print(String("( ") + cmd + "\r) </dev/null; echo " + eEcho + " $?\r");
+
+  bool capturing = false;
+  dl = millis() + timeoutMs;
+  while (readLine(l, dl)) {
+    int p = l.indexOf(eMark);
+    if (p >= 0) {
+      code = l.substring(p + eMark.length()).toInt();
+      return true;
+    }
+    if (!capturing) {
+      if (l.indexOf(eEcho) >= 0) capturing = true;  // echo of our own input ends here
+      continue;
+    }
+    onLine(l);
+  }
+  err = "timeout";
+  U.write(0x03);  // ^C whatever is still running
+  return false;
+}
+
+static bool deployHelper(String& err) {
+  sendPre("rm -rf /tmp/owr; cat > /tmp/owr.sh <<'OWREOF'");
+  const char* p = HELPER;
+  while (*p) {
+    const char* nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    String line;
+    line.concat(p, len);
+    sendPre(line);
+    if (!nl) break;
+    p = nl + 1;
+  }
+  sendPre("OWREOF");
+  return true;
+}
+
+static bool initSession(String& err) {
+  int code;
+  auto ignore = [](const String&) {};
+  if (cfg.quietKernel) execWrapped("dmesg -n 1 2>/dev/null", 4000, ignore, code, err);
+
+  for (int attempt = 0; attempt < 2; attempt++) {
+    String out;
+    auto cap = [&](const String& l) { out += l; out += '\n'; };
+    if (!execWrapped("sh /tmp/owr.sh ver 2>/dev/null", 8000, cap, code, err)) return false;
+    out.trim();
+    if (out.startsWith(HELPER_VER)) {
+      b64Mode = out.endsWith("b64");
+      sessionReady = true;
+      return true;
+    }
+    stateStr = "installing helper";
+    deployHelper(err);
+  }
+  err = "could not install helper script on ONU";
+  return false;
+}
+
+static bool ensureShell(String& err) {
+  if ((int32_t)(quietUntil - millis()) > 0) {
+    err = "ONU is booting, try again shortly";
+    stateStr = "booting";
+    return false;
+  }
+  if (wantRelogin) {
+    wantRelogin = false;
+    sessionReady = false;
+  }
+  static const char* const pats[] = {"__OWR_RDY__", "ogin:", "assword:", "ress Enter", "9601D#", "ogin incorrect"};
+  static const char* const afterUser[] = {"assword:", "# ", "$ "};
+  for (int attempt = 0; attempt < 6; attempt++) {
+    drainInput(30, 600);
+    tailClear();
+    U.write(0x15);  // ^U: drop any half-typed line
+    U.print("echo __OWR_R\"\"DY__\r");
+    int r = waitFor(pats, 6, attempt == 0 ? 1200 : 2500);
+    switch (r) {
+      case 0:
+        drainInput(40, 400);
+        stateStr = "ready";
+        return true;
+      case 1:
+        stateStr = "logging in";
+        sessionReady = false;
+        drainInput(100, 500);
+        tailClear();
+        U.print(cfg.onuUser + "\r");
+        if (waitFor(afterUser, 3, 4000) == 0) {
+          U.print(cfg.onuPass + "\r");
+        }
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        break;
+      case 2:
+        sessionReady = false;
+        U.print(cfg.onuPass + "\r");
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        break;
+      case 3:
+        sessionReady = false;
+        U.print("\r");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        break;
+      case 4:
+        // someone interrupted autoboot (maybe us): continue booting
+        U.print("boot\r");
+        quietUntil = millis() + 90000;
+        sessionReady = false;
+        err = "ONU was halted in U-Boot; sent 'boot'";
+        stateStr = "booting";
+        return false;
+      case 5:
+        err = "ONU login incorrect: check the ONU password in Setup";
+        stateStr = "login failed";
+        sessionReady = false;
+        return false;
+      default:
+        sessionReady = false;
+        if (attempt >= 1) U.write(0x03);  // ^C: maybe something is running in the foreground
+        break;
+    }
+  }
+  err = "no shell on the console (check wiring, baud and ONU password)";
+  stateStr = "no response";
+  return false;
+}
+
+static void finish(Job* j) {
+  if (j->ok) jobsOk++;
+  else {
+    jobsFailed++;
+    setErr(j->err);
+  }
+  xQueueSend(doneQ, &j, portMAX_DELAY);
+}
+
+static void runJob(Job* j) {
+  busy = true;
+  if (j->raw) {
+    stateStr = "transfer";
+    j->raw(U);
+    j->ok = j->err.length() == 0;
+    stateStr = rawOn ? "maintenance" : "unknown";
+    sessionReady = false;
+    busy = false;
+    finish(j);
+    return;
+  }
+  String err;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    if (!ensureShell(err)) {
+      j->ok = false;
+      j->err = err;
+      break;
+    }
+    if (!sessionReady && !initSession(err)) {
+      j->ok = false;
+      j->err = err;
+      stateStr = "helper failed";
+      break;
+    }
+    for (auto& l : j->pre) sendPre(l);
+
+    j->out = "";
+    j->truncated = false;
+    int code = -1;
+    bool ok = execWrapped(j->cmd, j->timeoutMs,
+                          [j](const String& line) {
+                            if (j->sink) {
+                              j->sink(line);
+                              return;
+                            }
+                            if (j->out.length() + line.length() + 1 > j->maxOut) {
+                              j->truncated = true;
+                              return;
+                            }
+                            j->out += line;
+                            j->out += '\n';
+                          },
+                          code, err);
+    j->exitCode = code;
+    j->ok = ok;
+    j->err = ok ? "" : err;
+    if (!ok) {
+      sessionReady = false;
+      break;
+    }
+    // helper vanished (ONU rebooted, /tmp cleared): redeploy and retry once
+    if (j->usesHelper && (code == 127 || code == 2) && attempt == 0) {
+      sessionReady = false;
+      if (j->onRetry) j->onRetry();
+      continue;
+    }
+    stateStr = "ready";
+    break;
+  }
+  busy = false;
+  finish(j);
+}
+
+static void consoleTask(void*) {
+  static uint8_t obuf[1024];
+  static uint8_t ibuf[256];
+  size_t olen = 0;
+  uint32_t lastFlush = millis();
+  for (;;) {
+    Job* j = nullptr;
+    if (xQueueReceive(jobQ, &j, 0) == pdTRUE && j) {
+      if (olen && termOut) termOut(obuf, olen);
+      olen = 0;
+      runJob(j);
+      continue;
+    }
+
+    bool idle = true;
+    // console -> terminal clients
+    while (olen < sizeof(obuf)) {
+      int c = U.read();
+      if (c < 0) break;
+      idle = false;
+      lastRx = millis();
+      obuf[olen++] = (uint8_t)c;
+      tailPush((char)c);
+      if (catching) continue;
+      if (c == '\n' && !rawOn) {
+        if (strstr(tail, "U-Boot") || strstr(tail, "Hit any key")) {
+          quietUntil = millis() + 90000;  // let the ONU boot in peace
+          sessionReady = false;
+          stateStr = "booting";
+          tailClear();
+        } else if (strstr(tail, "ress Enter to activate") || strstr(tail, "ogin:")) {
+          sessionReady = false;
+          tailClear();
+        }
+      }
+    }
+    if (catching) {
+      if (catchReboot) {
+        catchReboot = false;
+        U.print("\r");
+        vTaskDelay(pdMS_TO_TICKS(200));
+        U.print("reboot\r");
+      }
+      if (!catchSpam && (strstr(tail, "U-Boot") || strstr(tail, "Hit any") || strstr(tail, "utoboot") ||
+                         strstr(tail, "Press") )) {
+        catchSpam = true;
+      }
+      static uint32_t lastSpam = 0;
+      if (catchSpam && millis() - lastSpam >= 40) {
+        lastSpam = millis();
+        U.write(0x03);  // Ctrl-C: "any key" for autoboot, harmless at the prompt
+      }
+      const char* hit = strstr(tail, "9601D#");
+      if (!hit) hit = strstr(tail, "=> ");
+      if (catchSpam && hit) {
+        catching = false;
+        catchSpam = false;
+        const char* m = "\r\n\x1b[33m[OpenWrt Remote] stopped in U-Boot - press Enter\x1b[0m\r\n";
+        size_t ml = strlen(m);
+        if (olen + ml < sizeof(obuf)) {
+          memcpy(obuf + olen, m, ml);
+          olen += ml;
+        }
+        tailClear();
+      } else if ((int32_t)(millis() - catchUntil) > 0) {
+        catching = false;
+        catchSpam = false;
+      }
+    }
+    if (olen && (olen >= 900 || millis() - lastFlush >= 25)) {
+      if (termOut && termClients && termClients() > 0) termOut(obuf, olen);
+      olen = 0;
+      lastFlush = millis();
+    }
+
+    // terminal clients -> console
+    size_t m = xStreamBufferReceive(termIn, ibuf, sizeof(ibuf), 0);
+    if (m) {
+      idle = false;
+      U.write(ibuf, m);
+    }
+    if (idle) vTaskDelay(pdMS_TO_TICKS(4));
+  }
+}
+
+namespace Console {
+
+void begin() {
+  jobQ = xQueueCreate(QLEN, sizeof(Job*));
+  doneQ = xQueueCreate(QLEN + 4, sizeof(Job*));
+  termIn = xStreamBufferCreate(2048, 1);
+  U.setRxBufferSize(16384);
+  U.begin(cfg.baud, SERIAL_8N1, cfg.rxPin, cfg.txPin);
+  xTaskCreate(consoleTask, "console", 8192, nullptr, 2, nullptr);
+}
+
+bool submit(Job* job, String* why) {
+  if (job->cmd.length() > 470) {
+    if (why) *why = "command too long (max 470 chars)";
+    return false;
+  }
+  if ((rawOn || catching) && !job->raw) {
+    if (why) *why = "maintenance mode is on (Recovery tab)";
+    return false;
+  }
+  UBaseType_t waiting = uxQueueMessagesWaiting(jobQ);
+  if (job->background) {
+    if (termClients && termClients() > 0 && millis() - lastTermInput < 20000) {
+      if (why) *why = "terminal in use";
+      return false;
+    }
+    if (waiting > 1 || (int32_t)(quietUntil - millis()) > 0) {
+      if (why) *why = "console busy";
+      return false;
+    }
+  }
+  if (xQueueSend(jobQ, &job, 0) != pdTRUE) {
+    if (why) *why = "queue full";
+    return false;
+  }
+  return true;
+}
+
+void loopTick() {
+  Job* j = nullptr;
+  while (xQueueReceive(doneQ, &j, 0) == pdTRUE) {
+    if (j->done) j->done(j);
+    delete j;
+  }
+}
+
+void termInput(const uint8_t* data, size_t len) {
+  lastTermInput = millis();
+  xStreamBufferSend(termIn, data, len, 0);
+}
+
+void setTermOutput(std::function<void(const uint8_t*, size_t)> out, std::function<size_t()> clients) {
+  termOut = out;
+  termClients = clients;
+}
+
+bool helperB64() { return b64Mode; }
+
+void forceRelogin() { wantRelogin = true; }
+
+void setRawMode(bool on) {
+  rawOn = on;
+  if (!on) {
+    catching = false;
+    catchSpam = false;
+    quietUntil = 0;
+    stateStr = "unknown";
+  } else {
+    stateStr = "maintenance";
+  }
+  sessionReady = false;
+}
+bool rawMode() { return rawOn; }
+
+void catchUboot(bool reboot) {
+  rawOn = true;
+  stateStr = "maintenance";
+  sessionReady = false;
+  tailClear();
+  catchSpam = false;
+  catchUntil = millis() + 180000;
+  catchReboot = reboot;
+  catching = true;
+}
+void cancelCatch() {
+  catching = false;
+  catchSpam = false;
+}
+
+String statusJson() {
+  String s = "{\"state\":\"";
+  s += stateStr;
+  s += "\",\"busy\":";
+  s += busy ? "true" : "false";
+  s += ",\"queue\":";
+  s += uxQueueMessagesWaiting(jobQ);
+  s += ",\"session\":";
+  s += sessionReady ? "true" : "false";
+  s += ",\"transfer\":\"";
+  s += b64Mode ? "base64" : "hex";
+  s += "\",\"ok\":";
+  s += jobsOk;
+  s += ",\"failed\":";
+  s += jobsFailed;
+  s += ",\"lastRxAgo\":";
+  s += lastRx ? (millis() - lastRx) : -1;
+  s += ",\"raw\":";
+  s += rawOn ? "true" : "false";
+  s += ",\"catching\":";
+  s += catching ? "true" : "false";
+  s += ",\"lastError\":\"";
+  s += jsonEscape(lastErr);
+  s += "\"}";
+  return s;
+}
+
+}  // namespace Console

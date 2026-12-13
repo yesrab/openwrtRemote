@@ -1,0 +1,49 @@
+#pragma once
+#include <Arduino.h>
+#include <functional>
+#include <vector>
+
+// A command to run in the ONU's shell over the serial console.
+// Jobs run one at a time on the console task; `done` is called later from loop().
+struct Job {
+  String cmd;                      // shell command (one line, <= ~450 chars)
+  std::vector<String> pre;         // raw lines typed before the command (e.g. upload chunks)
+  uint32_t timeoutMs = 15000;
+  bool background = false;         // polling job: refused while someone is typing in the terminal
+  bool usesHelper = false;         // command needs /tmp/owr.sh (retried once after re-deploying it)
+  size_t maxOut = 24 * 1024;
+  std::function<void(const String&)> sink;  // per-line output (runs on console task); else -> out
+  std::function<void()> onRetry;            // reset sink state before a retry
+  std::function<void(Job*)> done;           // runs on loop() task
+  // raw job: gets the UART exclusively, no login/shell handling (XMODEM, U-Boot...)
+  std::function<void(HardwareSerial&)> raw;
+
+  // results
+  bool ok = false;
+  int exitCode = -1;
+  bool truncated = false;
+  String out;
+  String err;
+};
+
+namespace Console {
+void begin();
+bool submit(Job* job, String* why = nullptr);
+void loopTick();  // call from loop(): delivers finished jobs
+
+// terminal bridge
+void termInput(const uint8_t* data, size_t len);
+void setTermOutput(std::function<void(const uint8_t*, size_t)> out, std::function<size_t()> clients);
+
+String statusJson();
+
+// maintenance / recovery: no automatic logins, no polling, the console is all yours
+void setRawMode(bool on);
+bool rawMode();
+// stop the ONU in U-Boot: sends Ctrl-C as soon as the boot banner shows up
+// (reboot=true first types "reboot" into the Linux shell). Turns raw mode on.
+void catchUboot(bool reboot);
+void cancelCatch();
+bool helperB64();
+void forceRelogin();
+}  // namespace Console
