@@ -10,6 +10,7 @@ struct Job {
   std::vector<String> pre;         // raw lines typed before the command (e.g. upload chunks)
   uint32_t timeoutMs = 15000;
   bool background = false;         // polling job: refused while someone is typing in the terminal
+  bool urgent = false;             // goes to the front of the queue (page loads before polls)
   bool usesHelper = false;         // command needs /tmp/owr.sh (retried once after re-deploying it)
   size_t maxOut = 24 * 1024;
   std::function<void(const String&)> sink;  // per-line output (runs on console task); else -> out
@@ -52,4 +53,9 @@ String wiringDetect(bool allowFix);
 // only from inside a raw job: swap RX/TX pins (saved)
 void swapPins();
 void forceRelogin();
+// millis() of the last UART traffic or job activity (activity LED)
+uint32_t activityAt();
+bool jobRunning();
+// logged in, nothing queued or running, not booting, not in maintenance
+bool idle();
 }  // namespace Console

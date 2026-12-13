@@ -193,7 +193,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
 .jack i:first-child{left:4px}.jack i:last-child{right:4px}
 .jack.up i:first-child{background:#3fe08f;box-shadow:0 0 5px #3fe08f}
 .jack.up i:last-child{background:var(--or);box-shadow:0 0 5px var(--or)}
-.jack.fib::before{clip-path:none;left:14px;right:14px;top:8px;bottom:8px;border-radius:50%;background:var(--bl)}
+.jack.fib::before{clip-path:none;left:50%;top:50%;right:auto;bottom:auto;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:50%;background:var(--bl)}
 
 .prog{height:10px;background:#161616;border-radius:4px;overflow:hidden;margin-top:10px;display:flex}
 .prog i{display:block;height:100%;width:0;background:repeating-linear-gradient(90deg,var(--or) 0 6px,transparent 6px 8px);transition:width .3s}
@@ -361,8 +361,17 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <div class="kv" id="xKv" style="margin-top:10px"></div>
       <div class="hint">About 10 KB/s: 1 MB takes about 2 min. Empty receiver command = receiver already waiting (e.g. <code>lrz</code> on Linux).</div>
     </div>
+    <div class="mod">
+      <div class="mh"><span class="n">5</span><span class="t">onu reset button</span><span class="m" id="btnState">?</span></div>
+      <div class="row" style="margin-top:0">
+        <button class="key bk" id="btnHold" title="pressed while you hold it">hold</button>
+        <button class="key" id="btnTap">tap · reboot</button>
+        <button class="key rd" id="btnFactory">7 s · factory reset</button>
+      </div>
+      <div class="hint">OpenWrt: released under 1 s = reboot, held 5 s+ = factory reset. Wire gpio<span id="btnPinTxt">5</span> to the button's 3.3 V pad (the other pad is GND).</div>
+    </div>
   </div>
-  <div class="mod"><div class="mh"><span class="n">5</span><span class="t">console</span><span class="m">u-boot / linux</span></div><div class="slot fill" id="slotBoot" style="overflow:hidden"></div></div>
+  <div class="mod"><div class="mh"><span class="n">6</span><span class="t">console</span><span class="m">u-boot / linux</span></div><div class="slot fill" id="slotBoot" style="overflow:hidden"></div></div>
 </section>
 
 <!-- 06 FILES -->
@@ -397,9 +406,9 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
   <div class="grid">
     <div class="mod c8">
       <div class="mh"><span class="n">1</span><span class="t">luci over serial</span><span class="m">experimental</span></div>
-      <p style="margin-top:0">The real LuCI, tunnelled through the UART: each request is typed into the ONU, fetched from uhttpd on 127.0.0.1, gzipped and sent back. At 115200 baud that's slow. The first visit downloads LuCI's JavaScript (30-60 s); after that the static files come from this remote's flash.</p>
+      <p style="margin-top:0">The real LuCI, tunnelled through the UART: each request is typed into the ONU, fetched from uhttpd on 127.0.0.1, gzipped and sent back. At 115200 baud that's slow. LuCI's styles and scripts (88 files, about 230 KB) are preloaded into this remote's flash in one pass (about a minute, done automatically once the console is idle), so pages only wait for their live data.</p>
       <div class="hint">Not supported: file uploads (sysupgrade, backup restore) and HTTPS. Log in with the ONU's root password. Close live status pages when done; they keep the console busy.</div>
-      <div class="row"><a class="key or" href="/cgi-bin/luci/" target="_blank">open luci ↗</a><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
+      <div class="row"><a class="key or" href="/cgi-bin/luci/" target="_blank">open luci ↗</a><button class="key nv" id="luciPreload">preload files</button><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
     </div>
     <div class="mod c4">
       <div class="mh"><span class="n">2</span><span class="t">tunnel</span></div>
@@ -472,6 +481,10 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
         <div><label class="f lbl">baud</label><input name="baud" id="sBaud"></div>
         <div><label class="f lbl">rx gpio</label><input name="rxPin" id="sRx"></div>
         <div><label class="f lbl">tx gpio</label><input name="txPin" id="sTx"></div>
+      </div>
+      <div class="form" style="grid-template-columns:1fr 2fr">
+        <div><label class="f lbl">button gpio</label><input name="btnPin" id="sBtn" placeholder="empty = none"></div>
+        <div><label class="chk" style="margin-top:30px"><input type="checkbox" name="actLed" id="sLed">blue led blinks on onu activity</label></div>
       </div>
       <label class="chk"><input type="checkbox" name="quietKernel" id="sQuiet">silence kernel log on console</label>
       <label class="chk"><input type="checkbox" name="luciCache" id="sCache">cache luci static files</label>
@@ -634,7 +647,20 @@ async function pollInfo() {
     ['last rx', c.lastRxAgo < 0 ? 'never' : dur(c.lastRxAgo / 1000) + ' ago'], ['hint', why]]);
   $('#maintState').textContent = c.raw ? 'on' : 'off';
   $('#catchState').textContent = c.catching ? 'armed · watching' : 'idle';
+  const b = r.button || {};
+  $('#btnState').innerHTML = b.pin < 0 ? 'not configured' : b.pressing ? `<span class="o">pressed · ${Math.ceil(b.left / 1000)} s</span>`
+    : { released: 'wired · released', pressed: '<span class="bad">pressed on the onu</span>', unwired: '<span class="warn">not wired?</span>' }[b.line] || b.line;
+  $('#btnPinTxt').textContent = b.pin >= 0 ? b.pin : '?';
 }
+async function btn(action) { const r = await api('/api/button', { action }); if (!r.ok) toast(r.err, 1); pollInfo(); }
+{
+  const h = $('#btnHold');
+  const dn = e => { e.preventDefault(); h.classList.add('or'); btn('down'); };
+  const upf = () => { if (h.classList.contains('or')) { h.classList.remove('or'); btn('up'); } };
+  h.addEventListener('pointerdown', dn); h.addEventListener('pointerup', upf); h.addEventListener('pointerleave', upf); h.addEventListener('pointercancel', upf);
+}
+$('#btnTap').onclick = () => { if (confirm('Tap the ONU reset button? OpenWrt reboots the ONU.')) btn('tap'); };
+$('#btnFactory').onclick = () => { if (confirm('Hold the ONU reset button for 7 s?\n\nOpenWrt does a FACTORY RESET: all ONU settings (PON serial, LOID, network) are erased.')) btn('factory'); };
 $('#maintOff').onclick = $('#maintExit').onclick = async () => { await api('/api/mode', { raw: 0 }); toast('maintenance off'); pollInfo(); };
 $('#maintOn').onclick = async () => { await api('/api/mode', { raw: 1 }); toast('maintenance on'); pollInfo(); };
 
@@ -955,10 +981,12 @@ $('#gBackup').onclick = e => busy(e.target, async () => {
 async function luciStats() {
   await pollInfo(); const p = info.proxy || {};
   const redir = lastStatus ? (lastStatus.lan || '').trim().split('\n')[1] : null;
-  kv('#luciStats', [['cache hits', p.hits], ['fetched', p.fetched], ['errors', p.errors], ['flash', bytes(p.fsUsed) + ' / ' + bytes(p.fsTotal)],
+  kv('#luciStats', [['preloaded', p.warming ? `<span class="o">loading · ${p.warmFiles} files</span>` : p.packFiles ? `${p.packFiles} files · ${bytes(p.packBytes)}` : p.warmErr ? `<span class="bad">failed · ${esc(p.warmErr)}</span>` : 'not yet', true], ['cache hits', p.hits], ['fetched', p.fetched], ['errors', p.errors], ['flash', bytes(p.fsUsed) + ' / ' + bytes(p.fsTotal)],
     ['encoding', info.console && info.console.transfer], ['https redirect', redir === null ? '?' : redir === '1' ? '<span class="bad">on · disable it</span>' : 'off', true]]);
 }
 $('#luciNoRedir').onclick = e => busy(e.target, async () => { const r = await sh('uci set uhttpd.main.redirect_https=0; uci commit uhttpd; /etc/init.d/uhttpd restart', { timeout: 30 }); toast(r.ok ? 'https redirect off' : r.err, !r.ok); });
+setInterval(() => { if (curTab === 'luci' && !document.hidden) luciStats(); }, 4000);
+$('#luciPreload').onclick = e => busy(e.target, async () => { const r = await api('/api/luci/preload', {}); toast(r.ok ? 'preloading luci files · about a minute' : r.err, !r.ok); luciStats(); });
 $('#luciClear').onclick = e => busy(e.target, async () => { await api('/api/cache/clear', {}); toast('cache cleared'); luciStats(); });
 
 // ---------- 08 tools ----------
@@ -1015,8 +1043,8 @@ $('#setImport').onchange = async e => {
   let o; try { o = JSON.parse(await f.text()); } catch (x) { toast('not a settings file', 1); return; }
   if (!confirm('Import settings from ' + f.name + '? The remote restarts if Wi-Fi or UART settings change.')) return;
   const d = { flags: '1' };
-  for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
-  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap']) if (o[k]) d[k] = '1';
+  for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin','btnPin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
+  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap','actLed']) if (o[k]) d[k] = '1';
   if (!o.adminPass) d.adminPassClear = '1';
   if (!o.onuPass) d.onuPassClear = '1';
   const r = await api('/api/settings', d);
@@ -1028,6 +1056,7 @@ function fillSetup() {
   $('#sSsid').value = c.ssid; $('#sHost').value = c.hostname; $('#sAU').value = c.adminUser; $('#sOU').value = c.onuUser;
   $('#sBaud').value = c.baud; $('#sRx').value = c.rxPin; $('#sTx').value = c.txPin;
   $('#sSwap').checked = c.autoSwap;
+  $('#sBtn').value = c.btnPin >= 0 ? c.btnPin : ''; $('#sLed').checked = c.actLed;
   $('#sLowTx').checked = c.lowTxPower; $('#sQuiet').checked = c.quietKernel; $('#sCache').checked = c.luciCache;
   $('#wpHint').textContent = c.ssid ? '· empty = keep' : '';
   $('#apHint').innerHTML = c.adminPassSet ? '· set, empty = keep' : '<span class="bad">· not set: anyone on your lan gets a root shell</span>';

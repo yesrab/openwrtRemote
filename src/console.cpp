@@ -11,10 +11,10 @@
 // Keep it free of TAB characters (the interactive ash line editor would try to
 // complete them) and keep lines short: busybox line editing is capped at 512.
 // ---------------------------------------------------------------------------
-#define HELPER_VER "OWR5"
+#define HELPER_VER "OWR6"
 static const char HELPER[] = R"SH(#!/bin/sh
 # OpenWrt Remote helper, installed by the ESP32 serial bridge (lives in RAM)
-V=OWR5
+V=OWR6
 D=/tmp/owr
 mkdir -p $D
 if [ ! -f $D/uc ]; then
@@ -88,6 +88,17 @@ get() {
   echo "@@E"
   rm -f $D/b
 }
+pack() {
+  cd /www/luci-static || { echo "@@ERR no /www/luci-static"; return 1; }
+  [ -n "$UC" ] && echo "@@M b64" || echo "@@M hex"
+  find . -type f | while read f; do
+    gzip -c "$f" > $D/pk
+    echo "@@F $(wc -c < $D/pk) ${f#./}"
+    enc $D/pk
+  done
+  rm -f $D/pk
+  echo "@@E"
+}
 link() {
   for i in lan1 lan2 pon0 br-lan; do
     d=/sys/class/net/$i
@@ -112,6 +123,7 @@ case "$1" in
   get) get "$2" ;;
   status) status ;;
   links) link ;;
+  pack) pack ;;
 esac
 )SH";
 
@@ -125,6 +137,7 @@ static std::function<size_t()> termClients;
 static volatile uint32_t lastTermInput = 0;
 static volatile uint32_t lastRx = 0;
 static volatile bool busy = false;
+static volatile uint32_t actAt = 0;
 static volatile bool sessionReady = false;
 static volatile bool wantRelogin = false;
 static volatile bool b64Mode = false;
@@ -279,6 +292,7 @@ static void updateLine(bool force) {
 
 // rough "is this text?" meter: lots of control/high bytes means wrong baud rate
 static void noteByte(uint8_t c) {
+  actAt = millis();
   bool bad = (c < 0x20 && c != '\r' && c != '\n' && c != '\t' && c != 0x1b && c != 0x08 && c != 0x07) || c >= 0x80;
   gTotal++;
   if (bad) gBad++;
@@ -704,6 +718,7 @@ static void consoleTask(void*) {
     size_t m = xStreamBufferReceive(termIn, ibuf, sizeof(ibuf), 0);
     if (m) {
       idle = false;
+      actAt = millis();
       U.write(ibuf, m);
     }
     if (idle) {
@@ -767,7 +782,7 @@ bool submit(Job* job, String* why) {
       return false;
     }
   }
-  if (xQueueSend(jobQ, &job, 0) != pdTRUE) {
+  if ((job->urgent ? xQueueSendToFront(jobQ, &job, 0) : xQueueSend(jobQ, &job, 0)) != pdTRUE) {
     if (why) *why = "queue full";
     return false;
   }
@@ -841,6 +856,13 @@ void catchUboot(bool reboot) {
 void cancelCatch() {
   catching = false;
   catchSpam = false;
+}
+
+uint32_t activityAt() { return busy ? millis() : actAt; }
+bool jobRunning() { return busy; }
+bool idle() {
+  return sessionReady && !busy && !rawOn && !catching && uxQueueMessagesWaiting(jobQ) == 0 &&
+         (int32_t)(quietUntil - millis()) <= 0;
 }
 
 String statusJson() {

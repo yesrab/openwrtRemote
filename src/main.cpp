@@ -6,6 +6,8 @@
 #include <ArduinoOTA.h>
 #include <LittleFS.h>
 #include "console.h"
+#include "hw.h"
+#include "proxy.h"
 #include "settings.h"
 #include "web.h"
 #include "wifi_mgr.h"
@@ -51,11 +53,10 @@ void setup() {
   Serial.begin(115200);
   delay(300);
   Serial.println("\n[sys] OpenWrt Remote starting");
-  pinMode(LED_PIN, OUTPUT);
-  digitalWrite(LED_PIN, HIGH);
   pinMode(BOOT_BUTTON, INPUT_PULLUP);
 
   loadSettings();
+  Hw::begin();
   if (!LittleFS.begin(true)) Serial.println("[fs] LittleFS mount failed");
 
   WifiMgr::begin();
@@ -71,5 +72,7 @@ void loop() {
   Web::loop();
   otaLoop();
   checkResetButton();
+  Hw::loop();
+  Proxy::loop();
   delay(2);
 }

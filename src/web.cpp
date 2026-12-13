@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include "console.h"
 #include "proxy.h"
+#include "hw.h"
 #include "settings.h"
 #include "util.h"
 #include "web_ui.h"
@@ -155,12 +156,14 @@ static String infoJson() {
   s += ",\"wifi\":" + WifiMgr::infoJson();
   s += ",\"console\":" + Console::statusJson();
   s += ",\"proxy\":" + Proxy::statsJson();
+  s += ",\"button\":" + Hw::buttonJson();
   s += ",\"cfg\":{\"hostname\":\"" + jsonEscape(cfg.hostname) + "\",\"adminUser\":\"" + jsonEscape(cfg.adminUser) +
        "\",\"adminPassSet\":" + (cfg.adminPass.length() ? "true" : "false") + ",\"onuUser\":\"" +
        jsonEscape(cfg.onuUser) + "\",\"onuPassSet\":" + (cfg.onuPass.length() ? "true" : "false") +
        ",\"baud\":" + String(cfg.baud) + ",\"rxPin\":" + String(cfg.rxPin) + ",\"txPin\":" + String(cfg.txPin) +
        ",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") + ",\"quietKernel\":" +
        (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" + (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
+       ",\"btnPin\":" + String(cfg.btnPin) + ",\"actLed\":" + (cfg.actLed ? "true" : "false") +
        ",\"ssid\":\"" + jsonEscape(cfg.ssid) + "\"}";
   s += "}";
   return s;
@@ -196,11 +199,13 @@ static void handleSettings(AsyncWebServerRequest* r) {
   if (arg("baud", v) && v.toInt() >= 9600) cfg.baud = v.toInt();
   if (arg("rxPin", v)) cfg.rxPin = v.toInt();
   if (arg("txPin", v)) cfg.txPin = v.toInt();
+  if (arg("btnPin", v)) cfg.btnPin = v.length() ? v.toInt() : -1;
   if (r->hasParam("flags", true)) {  // checkboxes are only sent when ticked
     cfg.lowTxPower = r->hasParam("lowTxPower", true);
     cfg.quietKernel = r->hasParam("quietKernel", true);
     cfg.luciCache = r->hasParam("luciCache", true);
     cfg.autoSwap = r->hasParam("autoSwap", true);
+    cfg.actLed = r->hasParam("actLed", true);
   }
   if (!cfg.hostname.length()) cfg.hostname = "openwrt-remote";
   saveSettings();
@@ -364,6 +369,7 @@ void begin() {
                String(cfg.txPin) + "\",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") +
                ",\"quietKernel\":" + (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" +
                (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
+               ",\"btnPin\":\"" + String(cfg.btnPin) + "\",\"actLed\":" + (cfg.actLed ? "true" : "false") +
                ",\"fw\":\"" FW_VERSION "\"}";
     AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", s);
     resp->addHeader("Content-Disposition", "attachment; filename=\"openwrt-remote-settings.json\"");
@@ -387,6 +393,28 @@ void begin() {
     if (!checkAuth(r)) return;
     Console::forceRelogin();
     sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  // ONU reset button: action=tap|factory|down|up|press (&ms=)
+  server.on("/api/button", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    String a = r->hasParam("action", true) ? r->getParam("action", true)->value() : String("tap");
+    String why;
+    bool ok = true;
+    if (a == "down") Hw::down();
+    else if (a == "up") Hw::up();
+    else if (a == "factory") ok = Hw::press(7000, &why);
+    else if (a == "press") ok = Hw::press(r->hasParam("ms", true) ? r->getParam("ms", true)->value().toInt() : 300, &why);
+    else ok = Hw::press(300, &why);
+    sendJson(r, ok ? 200 : 400, ok ? "{\"ok\":true,\"button\":" + Hw::buttonJson() + "}"
+                                   : "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
+  });
+
+  server.on("/api/luci/preload", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    String why;
+    bool ok = Proxy::preload(&why);
+    sendJson(r, ok ? 200 : 409, ok ? String("{\"ok\":true}") : "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
   });
 
   server.on("/api/cache/clear", HTTP_POST, [](AsyncWebServerRequest* r) {

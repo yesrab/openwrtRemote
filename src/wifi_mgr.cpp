@@ -89,7 +89,6 @@ void begin() {
 void loop() {
   if (apOn) dns.processNextRequest();
   bool up = WiFi.status() == WL_CONNECTED;
-  digitalWrite(LED_PIN, up ? LOW : ((millis() / 500) % 2 ? LOW : HIGH));
 
   if (up) {
     disconnectedSince = 0;

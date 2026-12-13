@@ -7,6 +7,7 @@
 #define DEFAULT_ONU_RX_PIN 3   // ESP RX  <- ONU TX
 #define DEFAULT_ONU_TX_PIN 4   // ESP TX  -> ONU RX
 #define LED_PIN 8              // Super Mini blue LED (active low)
+#define DEFAULT_BTN_PIN 5      // -> ONU reset button pad (the 3.3 V side)
 
 struct Settings {
   String ssid;
@@ -24,6 +25,8 @@ struct Settings {
   bool quietKernel;    // run "dmesg -n 1" after login so kernel logs don't corrupt transfers
   bool luciCache;      // cache /luci-static files in flash
   bool autoSwap;       // reversed TX/RX detected -> swap the pins in software and save
+  int btnPin;          // GPIO wired to the ONU's reset button, -1 = none
+  bool actLed;         // blue LED flickers on console activity
 };
 
 extern Settings cfg;

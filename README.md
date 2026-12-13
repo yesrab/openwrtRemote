@@ -68,7 +68,22 @@ packages.
  RX  ◄───────────────────────────── GPIO4  (TX)
  GND ────────────────────────────── GND
  3V3   (leave unconnected; power the ESP from USB or a 5 V supply)
+
+ Reset button (optional)
+ 3.3 V pad ──────[ 330 Ω–1 kΩ ]─── GPIO5
+ GND pad   (already common through the UART GND)
 ```
+
+* **Reset button.** One of the button's pads sits at 3.3 V (the ONU's GPIO with its pull-up); the
+  other is ground. Solder a wire from the 3.3 V pad to GPIO5, ideally through a 330 Ω–1 kΩ
+  resistor. The ESP only pulls that line low (open drain) or lets it float, never drives it high,
+  so the physical button keeps working. Recovery → *onu reset button*: **hold** (pressed while you
+  hold the key, auto-release after 15 s), **tap** (OpenWrt reboots) and **7 s** (OpenWrt factory
+  reset). The panel also shows whether the line is wired and whether someone presses the real
+  button. Change or disable the GPIO in Setup.
+* **Blue LED (GPIO8).** Off when idle; it flickers while the ESP talks to the ONU (like a USB
+  stick), stays on while the ESP holds the reset button, and blinks slowly while the setup access
+  point is up. It can be turned off in Setup.
 
 * Both sides are **3.3 V** logic, so no level shifter is needed. Measure the ONU's TX pin first: it
   should idle at about 3.3 V. Never connect a 5 V UART.
