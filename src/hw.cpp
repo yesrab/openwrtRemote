@@ -16,27 +16,15 @@ static int lastPin = -1;
 static void releasePin() {
   if (lastPin >= 0 && lastPin != cfg.btnPin) pinMode(lastPin, INPUT);  // pin changed in Setup: let go of the old one
   lastPin = pinOk() ? cfg.btnPin : -1;
-  if (pinOk()) {
-    if (cfg.btnFet) {  // transistor gate: actively held low (off); the gate pull-down covers boot
-      pinMode(cfg.btnPin, OUTPUT);
-      digitalWrite(cfg.btnPin, LOW);
-    } else {
-      pinMode(cfg.btnPin, INPUT);
-    }
-  }
+  if (pinOk()) pinMode(cfg.btnPin, INPUT);
   pressing = false;
   releaseAt = 0;
 }
 
 static void pressPin() {
   if (!pinOk()) return;
-  if (cfg.btnFet) {
-    pinMode(cfg.btnPin, OUTPUT);
-    digitalWrite(cfg.btnPin, HIGH);  // gate on: the transistor shorts the two button pads
-  } else {
-    pinMode(cfg.btnPin, OUTPUT_OPEN_DRAIN);
-    digitalWrite(cfg.btnPin, LOW);
-  }
+  pinMode(cfg.btnPin, OUTPUT_OPEN_DRAIN);
+  digitalWrite(cfg.btnPin, LOW);
   pressing = true;
   presses++;
 }
@@ -46,11 +34,6 @@ static void pressPin() {
 static void probeLine() {
   if (!pinOk()) {
     lineState = "off";
-    return;
-  }
-  if (cfg.btnFet) {  // the gpio drives a gate: the button line itself can't be seen
-    lineState = "transistor";
-    if (lastPin != cfg.btnPin) releasePin();
     return;
   }
   if (lastPin != cfg.btnPin) releasePin();

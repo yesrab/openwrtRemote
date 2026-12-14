@@ -26,7 +26,7 @@ over serial, reset-button control, OTA. A setup access point comes up when no Wi
 |---|---|---|
 | UART RX (from ONU TX) | 3 | `cfg.rxPin`, auto-swap detects reversed TX/RX |
 | UART TX (to ONU RX) | 4 | `cfg.txPin` |
-| Reset button | 5 | `cfg.btnPin`. Direct: 1 kΩ to the pulled-up pad, open-drain only, never driven high. `cfg.btnFet`: gate of a transistor across both pads, push-pull, HIGH = pressed, no line sensing |
+| Reset button | 5 | `cfg.btnPin`, via 1 kΩ to the button's pulled-up pad; open-drain only, never driven high |
 | Blue LED | 8 | active low; off when idle, flickers on ONU traffic |
 | BOOT button | 9 | strapping pin |
 

@@ -104,6 +104,7 @@ main{overflow-x:hidden}
   section.fit.on{display:grid;gap:8px;height:100%;min-height:0}
   section.fit .mod{display:flex;flex-direction:column;min-height:0}
   section.fit .col{overflow:auto}
+  section.fit .col>.mod{flex-shrink:0}  /* short screens: scroll the column, never squash its modules */
   section.fit .fill{flex:1;min-height:0;overflow:auto;max-height:none}
   #boot.on{grid-template-columns:minmax(260px,330px) minmax(270px,340px) minmax(0,1fr)}
   #term-s.on{grid-template-columns:1fr}
@@ -113,7 +114,7 @@ main{overflow-x:hidden}
   section.fit #term{flex:1;height:auto;min-height:0}
 }
 /* medium: page keys get compact */
-@media(max-width:1380px){.nk{width:60px}.nk s{font-size:17px}.grille{display:none}}
+@media(max-width:1380px){.nk{width:64px;padding:6px 5px 6px 7px}.nk b{letter-spacing:.04em}.nk s{font-size:17px}.grille{display:none}}
 @media(max-width:1180px){.brand{min-width:0}.brand b{font-size:16px}.ledbox{grid-template-columns:auto}.ledbox .led:nth-child(n+3){display:none}}
 /* mobile: hamburger + keypad menu */
 @media(max-width:999px){
@@ -373,7 +374,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
         <button class="key" id="btnTap">tap · reboot</button>
         <button class="key rd" id="btnFactory">7 s · factory reset</button>
       </div>
-      <div class="hint">OpenWrt: released under 1 s = reboot, held 5 s+ = factory reset. Wire gpio<span id="btnPinTxt">5</span> through 1 kΩ to the button's 3.3 V pad, or drive a transistor across both pads (tick it in Setup).</div>
+      <div class="hint">OpenWrt: released under 1 s = reboot, held 5 s+ = factory reset. Wire gpio<span id="btnPinTxt">5</span> through 1 kΩ to the button's 3.3 V pad (the other pad is GND).</div>
     </div>
   </div>
   <div class="mod"><div class="mh"><span class="n">6</span><span class="t">console</span><span class="m">u-boot / linux</span></div><div class="slot fill" id="slotBoot" style="overflow:hidden"></div></div>
@@ -494,8 +495,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       </div>
       <div class="form" style="grid-template-columns:1fr 2fr">
         <div><label class="f lbl">button gpio</label><input name="btnPin" id="sBtn" placeholder="empty = none"></div>
-        <div><label class="chk" style="margin-top:30px"><input type="checkbox" name="actLed" id="sLed">blue led blinks on onu activity</label>
-        <label class="chk"><input type="checkbox" name="btnFet" id="sFet">button via transistor (gpio high = pressed)</label></div>
+        <div><label class="chk" style="margin-top:30px"><input type="checkbox" name="actLed" id="sLed">blue led blinks on onu activity</label></div>
       </div>
       <label class="chk"><input type="checkbox" name="quietKernel" id="sQuiet">silence kernel log on console</label>
       <label class="chk"><input type="checkbox" name="luciCache" id="sCache">cache luci static files</label>
@@ -668,7 +668,7 @@ async function pollInfo() {
   if (c.gaspAgo >= 0 && c.gaspAgo < 120000 && !c.session) { led('#lPon', 'r'); $('#tPon').textContent = 'power lost'; }
   const b = r.button || {};
   $('#btnState').innerHTML = b.pin < 0 ? 'not configured' : b.pressing ? `<span class="o">pressed · ${Math.ceil(b.left / 1000)} s</span>`
-    : { released: 'wired · released', pressed: '<span class="bad">pressed on the onu</span>', unwired: '<span class="warn">not wired?</span>', transistor: 'via transistor · ready' }[b.line] || b.line;
+    : { released: 'wired · released', pressed: '<span class="bad">pressed on the onu</span>', unwired: '<span class="warn">not wired?</span>' }[b.line] || b.line;
   $('#hdrOut').hidden = !(r.cfg && r.cfg.adminPassSet);
   $('#btnPinTxt').textContent = b.pin >= 0 ? b.pin : '?';
 }
@@ -1074,7 +1074,7 @@ $('#setImport').onchange = async e => {
   if (!confirm('Import settings from ' + f.name + '? The remote restarts if Wi-Fi or UART settings change.')) return;
   const d = { flags: '1' };
   for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin','btnPin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
-  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap','actLed','btnFet']) if (o[k]) d[k] = '1';
+  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap','actLed']) if (o[k]) d[k] = '1';
   if (!o.adminPass) d.adminPassClear = '1';
   if (!o.onuPass) d.onuPassClear = '1';
   const r = await api('/api/settings', d);
@@ -1086,7 +1086,7 @@ function fillSetup() {
   $('#sSsid').value = c.ssid; $('#sHost').value = c.hostname; $('#sAU').value = c.adminUser; $('#sOU').value = c.onuUser;
   $('#sBaud').value = c.baud; $('#sRx').value = c.rxPin; $('#sTx').value = c.txPin;
   $('#sSwap').checked = c.autoSwap;
-  $('#sBtn').value = c.btnPin >= 0 ? c.btnPin : ''; $('#sLed').checked = c.actLed; $('#sFet').checked = c.btnFet;
+  $('#sBtn').value = c.btnPin >= 0 ? c.btnPin : ''; $('#sLed').checked = c.actLed;
   $('#sLowTx').checked = c.lowTxPower; $('#sQuiet').checked = c.quietKernel; $('#sCache').checked = c.luciCache;
   $('#wpHint').textContent = c.ssid ? '· empty = keep' : '';
   $('#logoutRow').hidden = !c.adminPassSet;
