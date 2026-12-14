@@ -1,3 +1,4 @@
+#include "web.h"
 #include "xfer.h"
 #include <freertos/stream_buffer.h>
 #include "console.h"
@@ -285,9 +286,7 @@ namespace Xfer {
 void begin(AsyncWebServer& server) {
   sb = xStreamBufferCreate(SB_SIZE, 1);
   xws.onEvent(onEvent);
-  xws.setFilter([](AsyncWebServerRequest* r) {
-    return !cfg.adminPass.length() || r->authenticate(cfg.adminUser.c_str(), cfg.adminPass.c_str());
-  });
+  xws.setFilter([](AsyncWebServerRequest* r) { return Web::authed(r); });
   server.addHandler(&xws);
 }
 

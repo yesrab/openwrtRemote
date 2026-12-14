@@ -58,4 +58,8 @@ uint32_t activityAt();
 bool jobRunning();
 // logged in, nothing queued or running, not booting, not in maintenance
 bool idle();
+// flash writes (erase) stall the CPU long enough to drop UART bytes: never write flash while a job
+// is receiving. flashTry() succeeds only between jobs; jobs wait for flashEnd().
+bool flashTry();
+void flashEnd();
 }  // namespace Console

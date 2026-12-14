@@ -11,10 +11,10 @@
 // Keep it free of TAB characters (the interactive ash line editor would try to
 // complete them) and keep lines short: busybox line editing is capped at 512.
 // ---------------------------------------------------------------------------
-#define HELPER_VER "OWR6"
+#define HELPER_VER "OWR7"
 static const char HELPER[] = R"SH(#!/bin/sh
 # OpenWrt Remote helper, installed by the ESP32 serial bridge (lives in RAM)
-V=OWR6
+V=OWR7
 D=/tmp/owr
 mkdir -p $D
 if [ ! -f $D/uc ]; then
@@ -89,11 +89,23 @@ get() {
   rm -f $D/b
 }
 pack() {
+  # files after #$1 (sorted), until about $2 bytes of gzip: "@@N k" = more from k, "@@E" = done
   cd /www/luci-static || { echo "@@ERR no /www/luci-static"; return 1; }
   [ -n "$UC" ] && echo "@@M b64" || echo "@@M hex"
-  find . -type f | while read f; do
+  N=0
+  T=0
+  for f in $(find . -type f | sort); do
+    N=$((N+1))
+    [ $N -le ${1:-0} ] && continue
+    if [ $T -ge ${2:-20000} ]; then
+      rm -f $D/pk
+      echo "@@N $((N-1))"
+      return 0
+    fi
     gzip -c "$f" > $D/pk
-    echo "@@F $(wc -c < $D/pk) ${f#./}"
+    S=$(wc -c < $D/pk)
+    T=$((T+S))
+    echo "@@F $S ${f#./}"
     enc $D/pk
   done
   rm -f $D/pk
@@ -123,11 +135,36 @@ case "$1" in
   get) get "$2" ;;
   status) status ;;
   links) link ;;
-  pack) pack ;;
+  pack) pack "$2" "$3" ;;
 esac
 )SH";
 
 static HardwareSerial& U = Serial1;
+
+// "luna-gpon: [PON-011] dying gasp interrupt": the ONU lost power (its capacitors give it a few ms
+// to say so). Scanned on every byte read, also in the middle of jobs.
+static volatile uint32_t gaspAt = 0;
+static volatile uint32_t gaspCount = 0;
+static void gaspScan(char c) {
+  static const char pat[] = "dying gasp";
+  static uint8_t k = 0;
+  if (c == pat[k]) {
+    if (!pat[++k]) {
+      gaspAt = millis() ? millis() : 1;
+      gaspCount = gaspCount + 1;
+      k = 0;
+    }
+  } else {
+    k = c == pat[0] ? 1 : 0;
+  }
+}
+
+static int rd() {
+  int c = U.read();
+  if (c >= 0) gaspScan((char)c);
+  return c;
+}
+
 static QueueHandle_t jobQ;
 static QueueHandle_t doneQ;
 static StreamBufferHandle_t termIn;
@@ -138,6 +175,7 @@ static volatile uint32_t lastTermInput = 0;
 static volatile uint32_t lastRx = 0;
 static volatile bool busy = false;
 static volatile uint32_t actAt = 0;
+static SemaphoreHandle_t flashMx;
 static volatile bool sessionReady = false;
 static volatile bool wantRelogin = false;
 static volatile bool b64Mode = false;
@@ -214,14 +252,14 @@ static bool answersOn(int rx, int tx, bool weak) {
   // weakest drive: if this guess is wrong we'd be pushing against the ONU's TX output
   if (weak) gpio_set_drive_capability((gpio_num_t)tx, GPIO_DRIVE_CAP_0);
   vTaskDelay(pdMS_TO_TICKS(20));
-  while (U.read() >= 0) {
+  while (rd() >= 0) {
   }
   U.print("\r");
   U.flush();
   int n = 0;
   uint32_t t = millis();
   while (millis() - t < 800) {
-    int c = U.read();
+    int c = rd();
     if (c < 0) {
       vTaskDelay(2);
       continue;
@@ -275,7 +313,7 @@ static void updateLine(bool force) {
   if (!d) {
     // pulling an open line low looks like a break: drop the junk it produced
     vTaskDelay(pdMS_TO_TICKS(2));
-    while (U.read() >= 0) {
+    while (rd() >= 0) {
     }
   }
   lineDriven = d;
@@ -335,7 +373,7 @@ static void setErr(const String& e) {
 static void drainInput(uint32_t quietMs, uint32_t maxMs = 1500) {
   uint32_t start = millis(), last = millis();
   while (millis() - start < maxMs) {
-    int c = U.read();
+    int c = rd();
     if (c >= 0) {
       last = millis();
       lastRx = last;
@@ -349,7 +387,7 @@ static void drainInput(uint32_t quietMs, uint32_t maxMs = 1500) {
 static int waitFor(const char* const* pats, int n, uint32_t timeoutMs) {
   uint32_t dl = millis() + timeoutMs;
   while ((int32_t)(dl - millis()) > 0) {
-    int c = U.read();
+    int c = rd();
     if (c < 0) {
       vTaskDelay(2);
       continue;
@@ -367,7 +405,7 @@ static String lineBuf;
 // read one line (without CR/LF); false on timeout
 static bool readLine(String& line, uint32_t deadline) {
   while ((int32_t)(deadline - millis()) > 0) {
-    int c = U.read();
+    int c = rd();
     if (c < 0) {
       vTaskDelay(1);
       continue;
@@ -570,7 +608,14 @@ static void finish(Job* j) {
   xQueueSend(doneQ, &j, portMAX_DELAY);
 }
 
+static void runJobInner(Job* j);
 static void runJob(Job* j) {
+  xSemaphoreTake(flashMx, portMAX_DELAY);  // no flash writes while we receive
+  runJobInner(j);
+  xSemaphoreGive(flashMx);
+}
+
+static void runJobInner(Job* j) {
   busy = true;
   if (j->raw) {
     stateStr = "transfer";
@@ -634,6 +679,24 @@ static void runJob(Job* j) {
   finish(j);
 }
 
+// prompt swallowing after hidden jobs
+static uint32_t swallowUntil = 0;
+static char sbuf[96];
+static size_t slen = 0;
+static bool promptOnly(const char* b) {  // optional blank lines, then one line ending in "# " / "$ "
+  const char* p = b;
+  while (*p == '\r' || *p == '\n') p++;
+  return !strchr(p, '\n');
+}
+static void swallowFlush(uint8_t* obuf, size_t& olen) {
+  if (slen && olen + slen <= 1024) {
+    memcpy(obuf + olen, sbuf, slen);
+    olen += slen;
+  }
+  slen = 0;
+  swallowUntil = 0;
+}
+
 static void consoleTask(void*) {
   static uint8_t obuf[1024];
   static uint8_t ibuf[256];
@@ -645,20 +708,33 @@ static void consoleTask(void*) {
       if (olen && termOut) termOut(obuf, olen);
       olen = 0;
       runJob(j);
+      swallowUntil = millis() + 400;  // the shell prints a fresh prompt after every hidden job: keep it off the terminal
+      slen = 0;
       continue;
     }
 
     bool idle = true;
     // console -> terminal clients
     while (olen < sizeof(obuf)) {
-      int c = U.read();
+      int c = rd();
       if (c < 0) break;
       idle = false;
       if (c == 0) continue;  // break/framing junk
       lastRx = millis();
       noteByte((uint8_t)c);
-      obuf[olen++] = (uint8_t)c;
       tailPush((char)c);
+      if (swallowUntil) {
+        sbuf[slen++] = (char)c;
+        sbuf[slen] = 0;
+        if (slen >= 2 && (!strcmp(sbuf + slen - 2, "# ") || !strcmp(sbuf + slen - 2, "$ ")) && promptOnly(sbuf)) {
+          swallowUntil = 0;  // it was just the prompt: drop it
+          slen = 0;
+        } else if (slen >= sizeof(sbuf) - 1) {
+          swallowFlush(obuf, olen);
+        }
+        continue;
+      }
+      obuf[olen++] = (uint8_t)c;
       if (catching) continue;
       if (c == '\n' && !rawOn) {
         if (strstr(tail, "U-Boot") || strstr(tail, "Hit any key")) {
@@ -675,6 +751,7 @@ static void consoleTask(void*) {
         }
       }
     }
+    if (swallowUntil && (int32_t)(millis() - swallowUntil) > 0) swallowFlush(obuf, olen);  // not a prompt after all
     if (catching) {
       if (catchReboot) {
         catchReboot = false;
@@ -754,6 +831,7 @@ static void consoleTask(void*) {
 namespace Console {
 
 void begin() {
+  flashMx = xSemaphoreCreateMutex();
   jobQ = xQueueCreate(QLEN, sizeof(Job*));
   doneQ = xQueueCreate(QLEN + 4, sizeof(Job*));
   termIn = xStreamBufferCreate(2048, 1);
@@ -860,6 +938,8 @@ void cancelCatch() {
 
 uint32_t activityAt() { return busy ? millis() : actAt; }
 bool jobRunning() { return busy; }
+bool flashTry() { return flashMx && xSemaphoreTake(flashMx, 0) == pdTRUE; }
+void flashEnd() { xSemaphoreGive(flashMx); }
 bool idle() {
   return sessionReady && !busy && !rawOn && !catching && uxQueueMessagesWaiting(jobQ) == 0 &&
          (int32_t)(quietUntil - millis()) <= 0;
@@ -898,6 +978,10 @@ String statusJson() {
   s += rawOn ? "true" : "false";
   s += ",\"catching\":";
   s += catching ? "true" : "false";
+  s += ",\"gasps\":";
+  s += gaspCount;
+  s += ",\"gaspAgo\":";
+  s += gaspAt ? (long)(millis() - gaspAt) : -1L;
   s += ",\"lastError\":\"";
   s += jsonEscape(lastErr);
   s += "\"}";

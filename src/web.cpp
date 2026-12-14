@@ -2,6 +2,8 @@
 #include <ESPAsyncWebServer.h>
 #include <LittleFS.h>
 #include <Update.h>
+#include <Preferences.h>
+#include <SHA2Builder.h>
 #include <WiFi.h>
 #include "console.h"
 #include "proxy.h"
@@ -21,14 +23,115 @@ static bool updateOk = false;
 #define FW_VERSION "1.2.0"
 #endif
 
-// HTTP basic auth over the whole UI once an admin password is set
-static bool authed(AsyncWebServerRequest* r) {
-  if (!cfg.adminPass.length()) return true;
-  return r->authenticate(cfg.adminUser.c_str(), cfg.adminPass.c_str());
+// Login: a cookie session from the login page (POST /api/login). Basic auth is still accepted so
+// scripts and curl keep working, but the browser never gets the WWW-Authenticate popup.
+// The session token is sha256(secret:user:pass): it survives reboots and OTA, and changing the
+// password (or logging out everywhere) invalidates every old session.
+static String sessSecret;
+static uint32_t loginFails = 0, loginLockUntil = 0;
+
+static String sha256hex(const String& in) {
+  SHA256Builder b;
+  b.begin();
+  b.add((const uint8_t*)in.c_str(), in.length());
+  b.calculate();
+  return b.toString();
 }
+
+static void loadSecret(bool rotate) {
+  Preferences p;
+  p.begin("owrs", false);
+  sessSecret = rotate ? "" : p.getString("sec", "");
+  if (sessSecret.length() < 32) {
+    char b[33];
+    for (int i = 0; i < 4; i++) sprintf(b + i * 8, "%08lx", (unsigned long)esp_random());
+    sessSecret = b;
+    p.putString("sec", sessSecret);
+  }
+  p.end();
+}
+
+static String sessToken() { return sha256hex(sessSecret + ":" + cfg.adminUser + ":" + cfg.adminPass).substring(0, 40); }
+
+static bool cookieOk(AsyncWebServerRequest* r) {
+  if (!r->hasHeader("Cookie")) return false;
+  String c = r->header("Cookie");
+  int i = c.indexOf("owr_s=");
+  if (i < 0) return false;
+  i += 6;
+  int e = c.indexOf(';', i);
+  String v = c.substring(i, e < 0 ? c.length() : e);
+  v.trim();
+  String t = sessToken();
+  if (v.length() != t.length()) return false;
+  uint8_t d = 0;  // constant-time compare
+  for (size_t k = 0; k < t.length(); k++) d |= v[k] ^ t[k];
+  return d == 0;
+}
+
+bool Web::authed(AsyncWebServerRequest* r) {
+  if (!cfg.adminPass.length()) return true;
+  if (cookieOk(r)) return true;
+  return r->hasHeader("Authorization") && r->authenticate(cfg.adminUser.c_str(), cfg.adminPass.c_str());
+}
+using Web::authed;
+
+static const char LOGIN_HTML[] PROGMEM = R"HTML(<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>openwrt remote · login</title><link rel="icon" href="/favicon.svg">
+<style>
+:root{--bg:#c9c8c4;--dev:#e4e3df;--ink:#1f1f20;--mute:#6c6b69;--line:rgba(0,0,0,.13);--or:#ff5a1f;--nv:#1d2a4d;--field:#f3f2ee}
+html.dark{--bg:#0c0c0d;--dev:#1a1a1c;--ink:#ececea;--mute:#8f8f8c;--line:rgba(255,255,255,.09);--field:#232326}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:grid;place-items:center;padding:16px}
+.dev{width:min(340px,100%);background:var(--dev);border-radius:14px;padding:22px;box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 12px 30px rgba(0,0,0,.18)}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.brand{font-weight:700;letter-spacing:.08em;text-transform:lowercase}
+.led{width:8px;height:8px;border-radius:50%;background:var(--or);box-shadow:0 0 6px var(--or)}
+.grille{flex:1;height:10px;background:radial-gradient(circle,var(--mute) 1px,transparent 1.4px) 0 0/6px 5px;opacity:.5}
+.oled{background:#0b0b0c;color:#e9e9e6;border-radius:6px;padding:10px 12px;margin-bottom:16px;font-size:12px;letter-spacing:.06em}
+.oled b{color:var(--or);font-weight:400}
+label{display:block;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);margin:10px 0 4px}
+input{width:100%;font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:6px;padding:9px 10px;outline:none}
+input:focus{border-color:var(--or)}
+button{margin-top:18px;width:100%;font:inherit;font-weight:700;letter-spacing:.1em;text-transform:lowercase;color:#fff;background:var(--or);border:0;border-radius:8px;padding:11px;cursor:pointer;box-shadow:0 2px 0 rgba(0,0,0,.25)}
+button:active{transform:translateY(1px);box-shadow:none}button:disabled{opacity:.6}
+.err{min-height:16px;margin-top:10px;font-size:11px;color:var(--or)}
+</style><script>try{if(localStorage.theme==='dark'||(!localStorage.theme&&matchMedia('(prefers-color-scheme:dark)').matches))document.documentElement.className='dark'}catch(e){}</script></head>
+<body><form class="dev" id="f">
+<div class="top"><span class="led"></span><span class="brand">openwrt remote</span><span class="grille"></span></div>
+<div class="oled">LOCKED · <b>sign in</b></div>
+<label for="u">user</label><input id="u" name="user" autocomplete="username" autocapitalize="off" spellcheck="false">
+<label for="p">password</label><input id="p" name="pass" type="password" autocomplete="current-password">
+<button id="b">unlock</button><div class="err" id="e"></div></form>
+<script>
+const f=document.getElementById('f'),e=document.getElementById('e'),b=document.getElementById('b');
+document.getElementById(%USERSET% ? 'p' : 'u').focus();document.getElementById('u').value=%USER%;
+f.onsubmit=async ev=>{ev.preventDefault();b.disabled=true;e.textContent='';
+try{const r=await fetch('/api/login',{method:'POST',body:new URLSearchParams(new FormData(f))});const j=await r.json().catch(()=>({}));
+if(j.ok){location.replace('/'+location.hash);return}e.textContent=j.err||('error '+r.status)}catch(x){e.textContent=x.message}
+b.disabled=false;document.getElementById('p').select()};
+</script></body></html>)HTML";
+
+static void sendLogin(AsyncWebServerRequest* r) {
+  String h = FPSTR(LOGIN_HTML);
+  h.replace("%USERSET%", cfg.adminUser.length() ? "true" : "false");
+  h.replace("%USER%", "\"" + jsonEscape(cfg.adminUser) + "\"");
+  AsyncWebServerResponse* resp = r->beginResponse(200, "text/html", h);
+  resp->addHeader("Cache-Control", "no-store");
+  r->send(resp);
+}
+
 static bool checkAuth(AsyncWebServerRequest* r) {
   if (authed(r)) return true;
-  r->requestAuthentication("OpenWrt Remote");
+  if (r->url() == "/" || r->url() == "/index.html") {
+    sendLogin(r);
+  } else if (r->url().startsWith("/cgi-bin/")) {
+    r->redirect("/");  // LuCI opened directly while logged out
+  } else {
+    AsyncWebServerResponse* resp = r->beginResponse(401, "application/json", "{\"ok\":false,\"err\":\"login required\",\"login\":true}");
+    resp->addHeader("Cache-Control", "no-store");
+    r->send(resp);
+  }
   return false;
 }
 
@@ -236,6 +339,34 @@ void begin() {
   Xfer::begin(server);
 
   Console::setTermOutput([](const uint8_t* d, size_t n) { ws.binaryAll(d, n); }, []() { return (size_t)ws.count(); });
+
+  loadSecret(false);
+  server.on("/api/login", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (loginLockUntil && (int32_t)(millis() - loginLockUntil) < 0) {
+      sendJson(r, 429, "{\"ok\":false,\"err\":\"too many tries · wait " + String((loginLockUntil - millis()) / 1000 + 1) + " s\"}");
+      return;
+    }
+    String u = r->hasParam("user", true) ? r->getParam("user", true)->value() : "";
+    String p = r->hasParam("pass", true) ? r->getParam("pass", true)->value() : "";
+    if (cfg.adminPass.length() && !(u == cfg.adminUser && p == cfg.adminPass)) {
+      loginFails++;
+      if (loginFails >= 3) loginLockUntil = millis() + min<uint32_t>(1000u << min<uint32_t>(loginFails - 3, 5), 30000);
+      sendJson(r, 401, "{\"ok\":false,\"err\":\"wrong user or password\"}");
+      return;
+    }
+    loginFails = 0;
+    loginLockUntil = 0;
+    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", "{\"ok\":true}");
+    resp->addHeader("Cache-Control", "no-store");
+    resp->addHeader("Set-Cookie", "owr_s=" + sessToken() + "; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict");
+    r->send(resp);
+  });
+  server.on("/api/logout", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (r->hasParam("all", true) && authed(r)) loadSecret(true);  // signs out every browser
+    AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", "{\"ok\":true}");
+    resp->addHeader("Set-Cookie", "owr_s=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+    r->send(resp);
+  });
 
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;

@@ -83,43 +83,29 @@ static void loadPack() {
   f.close();
 }
 
-struct WarmState {
+// one batch of the preload: ~20 KB of gzip, kept in RAM, written to flash after the job
+struct WarmBatch {
   int mode = 0;
-  File f;
-  bool ok = true, done = false;
-  uint32_t off = 0, expect = 0, got = 0, files = 0;
+  bool done = false, ended = false;
+  int next = -1;
+  uint32_t expect = 0;
   String cur, err;
-  std::vector<std::pair<String, PackEnt>> ents;
+  std::shared_ptr<std::string> data;
+  std::vector<std::pair<String, std::shared_ptr<std::string>>> files;
   B64Decoder b64;
   HexDecoder hex;
-  uint8_t wbuf[512];
-  size_t wlen = 0;
 
   void reset() {
-    if (f) f.close();
     mode = 0;
-    ok = true;
-    done = false;
-    off = expect = got = files = 0;
-    cur = "";
-    err = "";
-    ents.clear();
-    wlen = 0;
-  }
-  void flush() {
-    if (wlen && f && f.write(wbuf, wlen) != wlen) ok = false;
-    wlen = 0;
-  }
-  void put(uint8_t b) {
-    if (!cur.length()) return;
-    got++;
-    wbuf[wlen++] = b;
-    if (wlen == sizeof(wbuf)) flush();
+    done = ended = false;
+    next = -1;
+    cur = err = "";
+    data.reset();
+    files.clear();
   }
   void endFile() {
-    if (!cur.length()) return;
-    if (got == expect) ents.push_back({cur, PackEnt{off, got}});
-    off += got;
+    if (data && data->size() == expect) files.push_back({cur, data});
+    data.reset();
     cur = "";
   }
   void onLine(const String& line) {
@@ -130,92 +116,197 @@ struct WarmState {
     if (line.startsWith("@@M ")) {
       reset();
       mode = line.endsWith("b64") ? 1 : 2;
-      LittleFS.remove("/c/pack.p");
-      f = LittleFS.open("/c/pack.p", "w");
-      ok = (bool)f;
       return;
     }
-    if (!mode || !ok) return;
+    if (!mode) return;
     if (line.startsWith("@@F ")) {
       endFile();
       String r = line.substring(4);
       int sp = r.indexOf(' ');
       expect = r.substring(0, sp).toInt();
       cur = "/luci-static/" + r.substring(sp + 1);
-      got = 0;
+      data = std::make_shared<std::string>();
+      data->reserve(expect);
       b64 = B64Decoder();
       hex = HexDecoder();
-      warmFiles = ++files;
+      warmFiles = warmFiles + 1;
       return;
     }
-    if (line.startsWith("@@E")) {
-      flush();
+    if (line.startsWith("@@N ") || line.startsWith("@@E")) {
       endFile();
-      if (f) f.close();
+      if (line.startsWith("@@N ")) next = line.substring(4).toInt();
+      else ended = true;
       done = true;
       return;
     }
+    if (!data) return;
     uint8_t out[3];
     for (size_t i = 0; i < line.length(); i++) {
       if (mode == 1) {
         int n = b64.feed(line[i], out);
-        for (int k = 0; k < n; k++) put(out[k]);
+        for (int k = 0; k < n; k++) data->push_back((char)out[k]);
       } else {
         int b = hex.feed(line[i]);
-        if (b >= 0) put((uint8_t)b);
+        if (b >= 0) data->push_back((char)b);
       }
     }
   }
 };
+
+// preload state machine (loop task): batch job -> write batch to /c/pack.p -> next batch ...
+static struct {
+  bool manual = false;
+  int next = 0;
+  bool last = false;
+  bool needSubmit = false;
+  bool ready = false;  // a batch finished and waits to be written
+  uint32_t off = 0;
+  uint32_t lastSubmit = 0;
+  uint32_t waitSince = 0;  // first failed attempt to queue the next batch
+  std::vector<std::pair<String, PackEnt>> ents;
+  std::vector<std::pair<String, std::shared_ptr<std::string>>> pending;
+} W;
+
+static void warmFail(const String& why) {
+  warming = false;
+  W.needSubmit = false;
+  W.pending.clear();
+  W.ents.clear();
+  warmLast = millis();
+  warmErr = why;
+  warmFails++;
+  if (Console::flashTry()) {
+    LittleFS.remove("/c/pack.p");
+    Console::flashEnd();
+  }
+  Serial.printf("[luci] preload failed: %s\n", why.c_str());
+}
+
+static bool submitBatch(String* why) {
+  if (ESP.getMaxAllocHeap() < 32 * 1024) {  // each file is its own buffer: the largest is ~21 KB
+    if (why) *why = "not enough free RAM right now";
+    return false;
+  }
+  auto st = std::make_shared<WarmBatch>();
+  auto* j = new Job();
+  j->usesHelper = true;
+  j->background = !W.manual;
+  j->timeoutMs = 120000;
+  j->cmd = "sh /tmp/owr.sh pack " + String(W.next) + " 20000";
+  j->sink = [st](const String& line) { st->onLine(line); };
+  j->onRetry = [st]() { st->reset(); };
+  j->done = [st](Job* job) {
+    if (!warming) return;
+    if (!job->ok || !st->done) {
+      warmFail(st->err.length() ? st->err : job->ok ? String("incomplete batch") : job->err);
+      return;
+    }
+    for (auto& f : st->files) W.pending.push_back(f);
+    W.last = st->ended;
+    if (!st->ended) W.next = st->next;
+    W.ready = true;
+  };
+  W.lastSubmit = millis();
+  if (!Console::submit(j, why)) {
+    delete j;
+    return false;
+  }
+  W.needSubmit = false;
+  return true;
+}
 
 static bool startWarm(bool manual, String* why) {
   if (warming) {
     if (why) *why = "already preloading";
     return false;
   }
+  if (!Console::flashTry()) {
+    if (why) *why = "console busy, try again in a moment";
+    return false;
+  }
   clearFiles();  // the pack replaces them, and the space is needed
-  auto st = std::make_shared<WarmState>();
-  auto* j = new Job();
-  j->usesHelper = true;
-  j->background = !manual;
-  j->timeoutMs = 300000;
-  j->cmd = "sh /tmp/owr.sh pack";
-  j->sink = [st](const String& line) { st->onLine(line); };
-  j->onRetry = [st]() { st->reset(); };
-  j->done = [st](Job* job) {
+  LittleFS.remove("/c/pack.p");
+  Console::flashEnd();
+  W.manual = manual;
+  W.next = 0;
+  W.last = false;
+  W.off = 0;
+  W.ents.clear();
+  W.pending.clear();
+  W.ready = false;
+  W.needSubmit = false;
+  W.waitSince = 0;
+  warming = true;
+  warmFiles = 0;
+  if (!submitBatch(why)) {
     warming = false;
-    warmLast = millis();
-    if (!job->ok || !st->done || !st->ok || st->ents.empty()) {
-      LittleFS.remove("/c/pack.p");
-      warmErr = st->err.length() ? st->err : !st->ok ? String("ESP flash full") : job->ok ? String("incomplete") : job->err;
-      warmFails++;
-      Serial.printf("[luci] preload failed: %s\n", warmErr.c_str());
-      return;
+    return false;
+  }
+  return true;
+}
+
+// loop task: flush finished batches / cached files to flash while no job is receiving
+static void warmLoop() {
+  if (!warming) return;
+  if (W.needSubmit && millis() - W.lastSubmit > 3000) {
+    String why;
+    if (submitBatch(&why)) {
+      W.waitSince = 0;
+    } else {
+      if (!W.waitSince) W.waitSince = millis();
+      if (millis() - W.waitSince > 120000) warmFail("could not continue: " + why);
+      W.lastSubmit = millis();
     }
+    return;
+  }
+  if (!W.ready || W.needSubmit) return;
+  if (!Console::flashTry()) return;
+  W.ready = false;
+  bool ok = true;
+  if (!W.pending.empty()) {
+    File f = LittleFS.open("/c/pack.p", "a");
+    ok = (bool)f;
+    for (auto& e : W.pending) {
+      if (!ok) break;
+      size_t n = e.second->size();
+      if (f.write((const uint8_t*)e.second->data(), n) != n) {
+        ok = false;
+        break;
+      }
+      W.ents.push_back({e.first, PackEnt{W.off, (uint32_t)n}});
+      W.off += n;
+    }
+    if (f) f.close();
+    W.pending.clear();
+  }
+  if (ok && W.last) {
     {
       std::lock_guard<std::mutex> lk(packMx);
       packIdx.clear();
       LittleFS.remove("/c/pack");
       LittleFS.rename("/c/pack.p", "/c/pack");
       File ix = LittleFS.open("/c/pack.idx", "w");
-      for (auto& e : st->ents) {
+      for (auto& e : W.ents)
         if (ix) ix.printf("%lu %lu %s\n", (unsigned long)e.second.off, (unsigned long)e.second.len, e.first.c_str());
-      }
       if (ix) ix.close();
     }
+    Console::flashEnd();
     loadPack();
+    warming = false;
+    warmLast = millis();
     warmErr = "";
     warmFails = 0;
-    Serial.printf("[luci] preloaded %u files, %lu bytes\n", (unsigned)st->ents.size(), (unsigned long)packBytes);
-  };
-  warming = true;
-  warmFiles = 0;
-  if (!Console::submit(j, why)) {
-    warming = false;
-    delete j;
-    return false;
+    Serial.printf("[luci] preloaded %u files, %lu bytes\n", (unsigned)W.ents.size(), (unsigned long)packBytes);
+    W.ents.clear();
+    return;
   }
-  return true;
+  Console::flashEnd();
+  if (!ok) {
+    warmFail("ESP flash full");
+    return;
+  }
+  W.needSubmit = true;
+  W.lastSubmit = 0;
 }
 
 struct ProxyState {
@@ -232,6 +323,7 @@ struct ProxyState {
   int section = 0;   // 1 = header, 2 = body
   size_t hdrExpect = 0, bodyExpect = 0, rawBodyLen = 0, bodyGot = 0;
   std::string header;
+  std::shared_ptr<std::string> mem;  // body kept in RAM (no flash writes while receiving)
   String bodyPath;   // final path
   String partPath;   // being written
   File f;
@@ -249,6 +341,7 @@ struct ProxyState {
     if (f) f.close();
     fileOk = false;
     complete = false;
+    mem.reset();
     b64 = B64Decoder();
     hex = HexDecoder();
     wlen = 0;
@@ -266,6 +359,10 @@ struct ProxyState {
       header += (char)b;
     } else if (section == 2) {
       bodyGot++;
+      if (mem) {
+        mem->push_back((char)b);
+        return;
+      }
       wbuf[wlen++] = b;
       if (wlen == sizeof(wbuf)) flush();
     }
@@ -320,14 +417,16 @@ struct ProxyState {
       section = 2;
       b64 = B64Decoder();
       hex = HexDecoder();
-      bool cacheIt = cacheable && statusCode() == 200;
-      if (cacheIt && LittleFS.totalBytes() - LittleFS.usedBytes() < 120 * 1024) clearFiles();
-      if (cacheIt) {
-        bodyPath = cachePath;
-      } else {
-        bodyPath = String("/t/") + tmpSlot;
-        tmpSlot = (tmpSlot + 1) % TMP_SLOTS;
+      // small enough: keep it in RAM. Writing flash while the UART streams drops bytes.
+      if (bodyExpect <= 60 * 1024 && ESP.getMaxAllocHeap() > bodyExpect + 24 * 1024) {
+        mem = std::make_shared<std::string>();
+        mem->reserve(bodyExpect);
+        fileOk = true;
+        return;
       }
+      // too big for RAM: stream to flash (a flash erase can still drop bytes; the fetch is retried)
+      bodyPath = String("/t/") + tmpSlot;
+      tmpSlot = (tmpSlot + 1) % TMP_SLOTS;
       partPath = bodyPath + ".p";
       LittleFS.remove(partPath);
       if (bodyExpect + 24 * 1024 > LittleFS.totalBytes() - LittleFS.usedBytes()) {
@@ -344,6 +443,10 @@ struct ProxyState {
       if (f) f.close();
       section = 0;
       complete = true;
+      if (mem) {
+        fileOk = bodyGot == bodyExpect && header.size() == hdrExpect;
+        return;
+      }
       if (fileOk && bodyGot == bodyExpect && header.size() == hdrExpect) {
         LittleFS.remove(bodyPath);
         LittleFS.rename(partPath, bodyPath);
@@ -365,10 +468,48 @@ static String errorPage(const String& title, const String& msg) {
 
 static void submitFetch(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr reqPtr);
 
+static AsyncWebServerResponse* memResponse(AsyncWebServerRequest* rq, const char* ctype,
+                                           std::shared_ptr<std::string> m) {
+  return rq->beginResponse(ctype, m->size(), [m](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+    if (index >= m->size()) return 0;
+    size_t n = std::min(m->size() - index, maxLen);
+    memcpy(buf, m->data() + index, n);
+    return n;
+  });
+}
+
+// cache files waiting to be written to flash between console jobs
+struct PendingWrite {
+  String path;
+  std::shared_ptr<std::string> data;
+};
+static std::vector<PendingWrite> pendingWrites;
+static size_t pendingBytes = 0;
+
+static void queueCacheWrite(const String& path, std::shared_ptr<std::string> data) {
+  if (pendingBytes + data->size() > 96 * 1024 || pendingWrites.size() >= 16) return;  // skip, fetched again later
+  pendingWrites.push_back({path, data});
+  pendingBytes += data->size();
+}
+
+static bool writeFile(const String& path, const std::string& d) {
+  String part = path + ".p";
+  File f = LittleFS.open(part, "w");
+  if (!f) return false;
+  bool ok = f.write((const uint8_t*)d.data(), d.size()) == d.size();
+  f.close();
+  if (ok) {
+    LittleFS.remove(path);
+    ok = LittleFS.rename(part, path);
+  }
+  if (!ok) LittleFS.remove(part);
+  return ok;
+}
+
 static void deliver(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr reqPtr, Job* j) {
   auto rq = reqPtr.lock();
   if (!rq) {
-    if (st->fileOk && !st->cacheable) LittleFS.remove(st->bodyPath);
+    if (st->fileOk && !st->cacheable && !st->mem) LittleFS.remove(st->bodyPath);
     return;
   }
   if (!j->ok || !st->complete) {
@@ -416,7 +557,8 @@ static void deliver(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr req
       if (lname == "content-type") ctype = value;
       else if (lname == "location") location = value;
       else if (lname != "content-length" && lname != "content-encoding" && lname != "transfer-encoding" &&
-               lname != "connection" && lname != "keep-alive" && lname != "date" && lname != "server")
+               lname != "connection" && lname != "keep-alive" && lname != "date" && lname != "server" &&
+               lname != "x-frame-options")
         extra.push_back({name, value});
     }
     pos = end;
@@ -436,7 +578,12 @@ static void deliver(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr req
   if (noBody) {
     resp = rq->beginResponse(code, ctype.c_str(), "");
   } else {
-    resp = rq->beginResponse(LittleFS, st->bodyPath, ctype.c_str());
+    if (st->mem) {
+      resp = memResponse(rq.get(), ctype.c_str(), st->mem);
+      if (st->cacheable && code == 200) queueCacheWrite(st->cachePath, st->mem);
+    } else {
+      resp = rq->beginResponse(LittleFS, st->bodyPath, ctype.c_str());
+    }
     resp->setCode(code);
     resp->addHeader("Content-Encoding", "gzip");
   }
@@ -449,7 +596,7 @@ static void deliver(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr req
 static void deliverPull(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr reqPtr, Job* j) {
   auto rq = reqPtr.lock();
   if (!rq) {
-    LittleFS.remove(st->bodyPath);
+    if (!st->mem) LittleFS.remove(st->bodyPath);
     return;
   }
   if (!j->ok || !st->complete || !st->fileOk) {
@@ -461,7 +608,8 @@ static void deliverPull(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr
   int slash = name.lastIndexOf('/');
   if (slash >= 0) name = name.substring(slash + 1);
   if (!name.length()) name = "download.bin";
-  AsyncWebServerResponse* resp = rq->beginResponse(LittleFS, st->bodyPath, "application/octet-stream");
+  AsyncWebServerResponse* resp = st->mem ? memResponse(rq.get(), "application/octet-stream", st->mem)
+                                         : rq->beginResponse(LittleFS, st->bodyPath, "application/octet-stream");
   resp->addHeader("Content-Encoding", "gzip");
   resp->addHeader("Content-Disposition", ("attachment; filename=\"" + name + "\"").c_str(), true);
   rq->send(resp);
@@ -498,6 +646,15 @@ static void submitFetch(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr
     delete j;
     if (auto rq = reqPtr.lock()) rq->send(503, "text/plain", "OpenWrt Remote: " + why);
   }
+}
+
+static void cacheLoop() {
+  if (pendingWrites.empty() || !Console::flashTry()) return;
+  if (LittleFS.totalBytes() - LittleFS.usedBytes() < 120 * 1024) clearFiles();
+  for (auto& w : pendingWrites) writeFile(w.path, *w.data);
+  pendingWrites.clear();
+  pendingBytes = 0;
+  Console::flashEnd();
 }
 
 namespace Proxy {
@@ -702,6 +859,8 @@ bool preload(String* why) { return startWarm(true, why); }
 
 // called from loop(): preload LuCI's files once the console has been idle for a while
 void loop() {
+  cacheLoop();
+  warmLoop();
   if (!cfg.luciCache || warming || !packIdx.empty() || warmFails >= 3) {
     idleSince = 0;
     return;

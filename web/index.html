@@ -91,6 +91,8 @@ nav{display:flex;gap:4px;flex:none}
 
 main{flex:1;min-height:0;overflow:auto;border-radius:14px}
 section{display:none}section.on{display:block;animation:fade .15s}
+#luciBox .mh{display:flex;align-items:center;gap:6px}#luciBox .mh .sp{flex:1}#luciBox .mh .key{padding:3px 10px;min-height:0}#luciUrl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40ch}
+#luciFrame{display:block;width:100%;height:max(520px,calc(100vh - 150px));border:1px solid var(--line,#999);border-radius:6px;background:#fff}
 @keyframes fade{from{opacity:.5}to{opacity:1}}
 .grid{display:grid;grid-template-columns:repeat(12,1fr);gap:8px}
 .c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
@@ -199,7 +201,8 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
 .prog i{display:block;height:100%;width:0;background:repeating-linear-gradient(90deg,var(--or) 0 6px,transparent 6px 8px);transition:width .3s}
 
 #termWrap{display:flex;flex-direction:column;gap:8px}
-#term{height:62vh;min-height:300px;background:var(--oled);border-radius:10px;padding:8px}
+#term{height:62vh;min-height:300px;background:var(--oled);border-radius:10px;padding:0;overflow:hidden}
+#term .xterm{padding:8px 4px 18px 10px;height:100%}
 #termFallback{display:none}
 .toolbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 
@@ -237,6 +240,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
 </div>
 <div class="banner warn" id="linkBanner">onu not detected on the uart: <span id="linkWhy"></span><span class="grow"></span><button class="key sm bk" onclick="showTab('setup')">check</button></div>
 <div class="banner warn" id="revBanner"><span id="revWhy"></span><span class="grow"></span><button class="key sm or" id="revFix">fix in software</button><button class="key sm bk" onclick="showTab('setup')">details</button></div>
+<div class="banner warn" id="gaspBanner"><b>onu lost power</b>&nbsp;<span id="gaspWhy"></span><span class="grow"></span><button class="key sm bk" id="gaspOk">ok</button></div>
 <div class="banner" id="maintBanner">maintenance mode on: automatic console use is paused <span class="grow"></span><button class="key sm bk" id="maintOff">exit</button></div>
 <main>
 
@@ -408,11 +412,15 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <div class="mh"><span class="n">1</span><span class="t">luci over serial</span><span class="m">experimental</span></div>
       <p style="margin-top:0">The real LuCI, tunnelled through the UART: each request is typed into the ONU, fetched from uhttpd on 127.0.0.1, gzipped and sent back. At 115200 baud that's slow. LuCI's styles and scripts (88 files, about 230 KB) are preloaded into this remote's flash in one pass (about a minute, done automatically once the console is idle), so pages only wait for their live data.</p>
       <div class="hint">Not supported: file uploads (sysupgrade, backup restore) and HTTPS. Log in with the ONU's root password. Close live status pages when done; they keep the console busy.</div>
-      <div class="row"><a class="key or" href="/cgi-bin/luci/" target="_blank">open luci ↗</a><button class="key nv" id="luciPreload">preload files</button><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
+      <div class="row"><button class="key or" id="luciOpen">open luci</button><a class="key" href="/cgi-bin/luci/" target="_blank">new tab ↗</a><button class="key nv" id="luciPreload">preload files</button><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
     </div>
     <div class="mod c4">
       <div class="mh"><span class="n">2</span><span class="t">tunnel</span></div>
       <div class="kv" id="luciStats"></div>
+    </div>
+    <div class="mod c12" id="luciBox" hidden>
+      <div class="mh"><span class="n">3</span><span class="t">luci</span><span class="m" id="luciUrl"></span><span class="sp"></span><button class="key" id="luciHome">home</button><button class="key" id="luciReload">reload</button><button class="key rd" id="luciClose">close</button></div>
+      <iframe id="luciFrame" title="luci"></iframe>
     </div>
   </div>
 </section>
@@ -470,6 +478,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <label class="f lbl">web user</label><input name="adminUser" id="sAU">
       <label class="f lbl">web password <span id="apHint"></span></label><input name="adminPass" type="password" autocomplete="new-password">
       <label class="chk"><input type="checkbox" name="adminPassClear">remove password</label>
+      <div class="row" id="logoutRow"><button type="button" class="key sm" id="logoutBtn">sign out</button><button type="button" class="key sm" id="logoutAll">sign out everywhere</button></div>
       <label class="f lbl">setup ap password (8+)</label><input name="apPass" type="password" autocomplete="new-password" placeholder="unchanged">
     </div>
     <div class="mod c4">
@@ -564,7 +573,7 @@ function toast(msg, bad) {
 }
 async function api(path, data) {
   const o = data ? { method: 'POST', body: new URLSearchParams(data) } : {};
-  try { const r = await fetch(path, o); return await r.json().catch(() => ({ ok: false, err: 'HTTP ' + r.status })); }
+  try { const r = await fetch(path, o); if (r.status === 401 && path !== '/api/login') { location.reload(); return { ok: false, err: 'login required' }; } return await r.json().catch(() => ({ ok: false, err: 'HTTP ' + r.status })); }
   catch (e) { return { ok: false, err: e.message }; }
 }
 async function sh(cmd, opt = {}) {
@@ -647,6 +656,14 @@ async function pollInfo() {
     ['last rx', c.lastRxAgo < 0 ? 'never' : dur(c.lastRxAgo / 1000) + ' ago'], ['hint', why]]);
   $('#maintState').textContent = c.raw ? 'on' : 'off';
   $('#catchState').textContent = c.catching ? 'armed · watching' : 'idle';
+  // dying gasp: the ONU says "power lost" in its last milliseconds
+  const gaspShow = c.gaspAgo >= 0 && c.gaspAgo < 3600000 && sessionStorage.gaspAck != c.gasps;
+  $('#gaspBanner').classList.toggle('on', gaspShow);
+  if (gaspShow) {
+    const at = new Date(Date.now() - c.gaspAgo).toLocaleTimeString();
+    $('#gaspWhy').textContent = `dying gasp at ${at} (${dur(c.gaspAgo / 1000)} ago) · ${c.state === 'booting' ? 'onu is booting again' : c.session ? 'back online' : c.link === 'alive' ? 'console active' : 'no console output since'}` + (c.gasps > 1 ? ` · ${c.gasps} times since the remote started` : '');
+  }
+  if (c.gaspAgo >= 0 && c.gaspAgo < 120000 && !c.session) { led('#lPon', 'r'); $('#tPon').textContent = 'power lost'; }
   const b = r.button || {};
   $('#btnState').innerHTML = b.pin < 0 ? 'not configured' : b.pressing ? `<span class="o">pressed · ${Math.ceil(b.left / 1000)} s</span>`
     : { released: 'wired · released', pressed: '<span class="bad">pressed on the onu</span>', unwired: '<span class="warn">not wired?</span>' }[b.line] || b.line;
@@ -661,6 +678,7 @@ async function btn(action) { const r = await api('/api/button', { action }); if 
 }
 $('#btnTap').onclick = () => { if (confirm('Tap the ONU reset button? OpenWrt reboots the ONU.')) btn('tap'); };
 $('#btnFactory').onclick = () => { if (confirm('Hold the ONU reset button for 7 s?\n\nOpenWrt does a FACTORY RESET: all ONU settings (PON serial, LOID, network) are erased.')) btn('factory'); };
+$('#gaspOk').onclick = () => { sessionStorage.gaspAck = (info.console || {}).gasps; $('#gaspBanner').classList.remove('on'); };
 $('#maintOff').onclick = $('#maintExit').onclick = async () => { await api('/api/mode', { raw: 0 }); toast('maintenance off'); pollInfo(); };
 $('#maintOn').onclick = async () => { await api('/api/mode', { raw: 1 }); toast('maintenance on'); pollInfo(); };
 
@@ -987,6 +1005,14 @@ async function luciStats() {
 $('#luciNoRedir').onclick = e => busy(e.target, async () => { const r = await sh('uci set uhttpd.main.redirect_https=0; uci commit uhttpd; /etc/init.d/uhttpd restart', { timeout: 30 }); toast(r.ok ? 'https redirect off' : r.err, !r.ok); });
 setInterval(() => { if (curTab === 'luci' && !document.hidden) luciStats(); }, 4000);
 $('#luciPreload').onclick = e => busy(e.target, async () => { const r = await api('/api/luci/preload', {}); toast(r.ok ? 'preloading luci files · about a minute' : r.err, !r.ok); luciStats(); });
+function luciGo(u) { const b = $('#luciBox'), f = $('#luciFrame'); b.hidden = false; f.src = u || '/cgi-bin/luci/'; setTimeout(() => b.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }
+$('#luciOpen').onclick = () => { const f = $('#luciFrame'); if ($('#luciBox').hidden || !f.src || f.src === 'about:blank') luciGo(); else $('#luciBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+$('#luciHome').onclick = () => luciGo();
+$('#luciReload').onclick = () => { try { $('#luciFrame').contentWindow.location.reload(); } catch (e) { luciGo($('#luciFrame').src); } };
+$('#luciClose').onclick = () => { $('#luciFrame').src = 'about:blank'; $('#luciBox').hidden = true; };  // stops LuCI's polling, frees the console
+$('#luciFrame').onload = () => { try { const l = $('#luciFrame').contentWindow.location; $('#luciUrl').textContent = l.href === 'about:blank' ? '' : l.pathname.replace('/cgi-bin/luci', '') || '/'; } catch (e) {} };
+$('#logoutBtn').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.reload(); };
+$('#logoutAll').onclick = async () => { if (!confirm('Sign out every browser and device?')) return; await fetch('/api/logout', { method: 'POST', body: new URLSearchParams({ all: 1 }) }); location.reload(); };
 $('#luciClear').onclick = e => busy(e.target, async () => { await api('/api/cache/clear', {}); toast('cache cleared'); luciStats(); });
 
 // ---------- 08 tools ----------
@@ -1059,6 +1085,7 @@ function fillSetup() {
   $('#sBtn').value = c.btnPin >= 0 ? c.btnPin : ''; $('#sLed').checked = c.actLed;
   $('#sLowTx').checked = c.lowTxPower; $('#sQuiet').checked = c.quietKernel; $('#sCache').checked = c.luciCache;
   $('#wpHint').textContent = c.ssid ? '· empty = keep' : '';
+  $('#logoutRow').hidden = !c.adminPassSet;
   $('#apHint').innerHTML = c.adminPassSet ? '· set, empty = keep' : '<span class="bad">· not set: anyone on your lan gets a root shell</span>';
   $('#opHint').textContent = c.onuPassSet ? '· set, empty = keep' : '';
   const w = info.wifi;
