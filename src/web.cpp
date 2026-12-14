@@ -266,7 +266,7 @@ static String infoJson() {
        ",\"baud\":" + String(cfg.baud) + ",\"rxPin\":" + String(cfg.rxPin) + ",\"txPin\":" + String(cfg.txPin) +
        ",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") + ",\"quietKernel\":" +
        (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" + (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
-       ",\"btnPin\":" + String(cfg.btnPin) + ",\"actLed\":" + (cfg.actLed ? "true" : "false") +
+       ",\"btnPin\":" + String(cfg.btnPin) + ",\"actLed\":" + (cfg.actLed ? "true" : "false") + ",\"btnFet\":" + (cfg.btnFet ? "true" : "false") +
        ",\"ssid\":\"" + jsonEscape(cfg.ssid) + "\"}";
   s += "}";
   return s;
@@ -309,6 +309,12 @@ static void handleSettings(AsyncWebServerRequest* r) {
     cfg.luciCache = r->hasParam("luciCache", true);
     cfg.autoSwap = r->hasParam("autoSwap", true);
     cfg.actLed = r->hasParam("actLed", true);
+    bool fet = r->hasParam("btnFet", true);
+    if (fet != cfg.btnFet) {
+      Hw::up();  // release with the old polarity before switching
+      cfg.btnFet = fet;
+      Hw::up();
+    }
   }
   if (!cfg.hostname.length()) cfg.hostname = "openwrt-remote";
   saveSettings();
@@ -500,7 +506,7 @@ void begin() {
                String(cfg.txPin) + "\",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") +
                ",\"quietKernel\":" + (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" +
                (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
-               ",\"btnPin\":\"" + String(cfg.btnPin) + "\",\"actLed\":" + (cfg.actLed ? "true" : "false") +
+               ",\"btnPin\":\"" + String(cfg.btnPin) + "\",\"actLed\":" + (cfg.actLed ? "true" : "false") + ",\"btnFet\":" + (cfg.btnFet ? "true" : "false") +
                ",\"fw\":\"" FW_VERSION "\"}";
     AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", s);
     resp->addHeader("Content-Disposition", "attachment; filename=\"openwrt-remote-settings.json\"");

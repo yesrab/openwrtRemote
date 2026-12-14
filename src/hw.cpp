@@ -11,16 +11,32 @@ static uint32_t presses = 0;
 
 static bool pinOk() { return cfg.btnPin >= 0 && cfg.btnPin <= 21 && cfg.btnPin != cfg.rxPin && cfg.btnPin != cfg.txPin && cfg.btnPin != LED_PIN; }
 
+static int lastPin = -1;
+
 static void releasePin() {
-  if (pinOk()) pinMode(cfg.btnPin, INPUT);
+  if (lastPin >= 0 && lastPin != cfg.btnPin) pinMode(lastPin, INPUT);  // pin changed in Setup: let go of the old one
+  lastPin = pinOk() ? cfg.btnPin : -1;
+  if (pinOk()) {
+    if (cfg.btnFet) {  // transistor gate: actively held low (off); the gate pull-down covers boot
+      pinMode(cfg.btnPin, OUTPUT);
+      digitalWrite(cfg.btnPin, LOW);
+    } else {
+      pinMode(cfg.btnPin, INPUT);
+    }
+  }
   pressing = false;
   releaseAt = 0;
 }
 
 static void pressPin() {
   if (!pinOk()) return;
-  pinMode(cfg.btnPin, OUTPUT_OPEN_DRAIN);
-  digitalWrite(cfg.btnPin, LOW);
+  if (cfg.btnFet) {
+    pinMode(cfg.btnPin, OUTPUT);
+    digitalWrite(cfg.btnPin, HIGH);  // gate on: the transistor shorts the two button pads
+  } else {
+    pinMode(cfg.btnPin, OUTPUT_OPEN_DRAIN);
+    digitalWrite(cfg.btnPin, LOW);
+  }
   pressing = true;
   presses++;
 }
@@ -32,6 +48,12 @@ static void probeLine() {
     lineState = "off";
     return;
   }
+  if (cfg.btnFet) {  // the gpio drives a gate: the button line itself can't be seen
+    lineState = "transistor";
+    if (lastPin != cfg.btnPin) releasePin();
+    return;
+  }
+  if (lastPin != cfg.btnPin) releasePin();
   pinMode(cfg.btnPin, INPUT_PULLDOWN);
   delayMicroseconds(300);
   int lo = digitalRead(cfg.btnPin);

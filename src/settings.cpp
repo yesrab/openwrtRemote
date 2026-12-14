@@ -23,6 +23,7 @@ void loadSettings() {
   cfg.autoSwap    = prefs.getBool("aswap", true);
   cfg.btnPin      = prefs.getInt("btn", DEFAULT_BTN_PIN);
   cfg.actLed      = prefs.getBool("aled", true);
+  cfg.btnFet      = prefs.getBool("bfet", false);
   prefs.end();
   if (cfg.apPass.length() < 8) cfg.apPass = "openwrt123";
 }
@@ -46,6 +47,7 @@ void saveSettings() {
   prefs.putBool("aswap", cfg.autoSwap);
   prefs.putInt("btn", cfg.btnPin);
   prefs.putBool("aled", cfg.actLed);
+  prefs.putBool("bfet", cfg.btnFet);
   prefs.end();
 }
 

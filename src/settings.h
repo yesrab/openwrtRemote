@@ -27,6 +27,7 @@ struct Settings {
   bool autoSwap;       // reversed TX/RX detected -> swap the pins in software and save
   int btnPin;          // GPIO wired to the ONU's reset button, -1 = none
   bool actLed;         // blue LED flickers on console activity
+  bool btnFet;         // button wired through a transistor: gpio HIGH = pressed (push-pull, no line sensing)
 };
 
 extern Settings cfg;
