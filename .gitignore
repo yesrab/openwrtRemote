@@ -4,3 +4,7 @@
 .vscode/launch.json
 .vscode/ipch
 .vscode/settings.json
+
+# vendor datasheets (confidential, never commit)
+*.pdf
+*.PDF

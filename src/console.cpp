@@ -141,21 +141,25 @@ esac
 
 static HardwareSerial& U = Serial1;
 
-// "luna-gpon: [PON-011] dying gasp interrupt": the ONU lost power (its capacitors give it a few ms
-// to say so). Scanned on every byte read, also in the middle of jobs.
+// "luna-gpon: [PON-011] dying gasp interrupt" (old images) or "rtl960x-pon ...: power is failing"
+// (rtl9601 releases): the ONU lost power (its capacitors give it a few ms to say so). Scanned on every byte read, also in the middle of jobs.
 static volatile uint32_t gaspAt = 0;
 static volatile uint32_t gaspCount = 0;
 static void gaspScan(char c) {
-  static const char pat[] = "dying gasp";
-  static uint8_t k = 0;
-  if (c == pat[k]) {
-    if (!pat[++k]) {
-      gaspAt = millis() ? millis() : 1;
-      gaspCount = gaspCount + 1;
-      k = 0;
+  static const char* const pats[] = {"dying gasp", "power is failing"};
+  static uint8_t pos[2] = {0, 0};
+  for (int i = 0; i < 2; i++) {
+    const char* pat = pats[i];
+    uint8_t& k = pos[i];
+    if (c == pat[k]) {
+      if (!pat[++k]) {
+        gaspAt = millis() ? millis() : 1;
+        gaspCount = gaspCount + 1;
+        k = 0;
+      }
+    } else {
+      k = c == pat[0] ? 1 : 0;
     }
-  } else {
-    k = c == pat[0] ? 1 : 0;
   }
 }
 
@@ -541,14 +545,15 @@ static bool ensureShell(String& err) {
     wantRelogin = false;
     sessionReady = false;
   }
-  static const char* const pats[] = {"__OWR_RDY__", "ogin:", "assword:", "ress Enter", "9601D#", "ogin incorrect"};
+  static const char* const pats[] = {"__OWR_R1DY__", "ogin:", "assword:", "ress Enter", "9601D#", "ogin incorrect", "U-Boot> "};
   static const char* const afterUser[] = {"assword:", "# ", "$ "};
   for (int attempt = 0; attempt < 6; attempt++) {
     drainInput(30, 600);
     tailClear();
     U.write(0x15);  // ^U: drop any half-typed line
-    U.print("echo __OWR_R\"\"DY__\r");
-    int r = waitFor(pats, 6, attempt == 0 ? 1200 : 2500);
+    // $((1)) is only evaluated by a real shell: U-Boot has an echo too and would pass for one
+    U.print("echo __OWR_R$((1))DY__\r");
+    int r = waitFor(pats, 7, attempt == 0 ? 1200 : 2500);
     switch (r) {
       case 0:
         drainInput(40, 400);
@@ -575,7 +580,8 @@ static bool ensureShell(String& err) {
         U.print("\r");
         vTaskDelay(pdMS_TO_TICKS(1000));
         break;
-      case 4:
+      case 4:  // stock U-Boot prompt
+      case 6:  // U-Boot 2026.x prompt
         // someone interrupted autoboot (maybe us): continue booting
         U.print("boot\r");
         quietUntil = millis() + 90000;
@@ -768,7 +774,8 @@ static void consoleTask(void*) {
         lastSpam = millis();
         U.write(0x03);  // Ctrl-C: "any key" for autoboot, harmless at the prompt
       }
-      const char* hit = strstr(tail, "9601D#");
+      const char* hit = strstr(tail, "9601D#");      // stock U-Boot 2011.12
+      if (!hit) hit = strstr(tail, "U-Boot> ");      // U-Boot 2026.x (rtl9601 releases)
       if (!hit) hit = strstr(tail, "=> ");
       if (catchSpam && hit) {
         catching = false;
