@@ -20,7 +20,7 @@ static uint32_t rebootAt = 0;
 static bool updateOk = false;
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.0"
+#define FW_VERSION "1.2.1"
 #endif
 
 // Login: a cookie session from the login page (POST /api/login). Basic auth is still accepted so
@@ -108,7 +108,7 @@ const f=document.getElementById('f'),e=document.getElementById('e'),b=document.g
 document.getElementById(%USERSET% ? 'p' : 'u').focus();document.getElementById('u').value=%USER%;
 f.onsubmit=async ev=>{ev.preventDefault();b.disabled=true;e.textContent='';
 try{const r=await fetch('/api/login',{method:'POST',body:new URLSearchParams(new FormData(f))});const j=await r.json().catch(()=>({}));
-if(j.ok){location.replace('/'+location.hash);return}e.textContent=j.err||('error '+r.status)}catch(x){e.textContent=x.message}
+if(j.ok){history.replaceState(null,'','/'+location.hash);location.reload();return}e.textContent=j.err||('error '+r.status)}catch(x){e.textContent=x.message}
 b.disabled=false;document.getElementById('p').select()};
 </script></body></html>)HTML";
 

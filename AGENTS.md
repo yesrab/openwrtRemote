@@ -31,9 +31,15 @@ over serial, reset-button control, OTA. A setup access point comes up when no Wi
 | BOOT button | 9 | strapping pin |
 
 - Avoid 2, 8, 9 (strapping), 20/21 (ROM boot log) for new wiring. Spares: 6, 7, 10.
-- ONU reset key: GPIO 19, active-low, `gpio-keys-polled` 100 ms, standard `/etc/rc.button/reset`
+- ONU reset key: GPIO 19, active-low, `gpio-keys` (older images: `gpio-keys-polled` 100 ms), standard `/etc/rc.button/reset`
   (release < 1 s = reboot, ≥ 5 s = factory reset). Holds of 1–4 s do nothing: safe for tests.
-- ONU prints `luna-gpon: [PON-011] dying gasp interrupt` on power loss; the console scanner counts it.
+- On power loss the ONU prints `power is failing` (rtl9601 releases) or `luna-gpon: [PON-011] dying gasp
+  interrupt` (older images); the console scanner counts both.
+- U-Boot prompt: `U-Boot>` (2026.x, rtl9601 releases) or `9601D#` (stock 2011.12). Flash layout of the
+  releases: u-boot 0x0, env 0x2b000, factory 0x2c000 (identity + laser calibration, never erase),
+  firmware 0x30000.
+- PON settings are applied by restarting `omcid`; `xpon-agent` only sets gpon/epon mode there.
+  `/proc/gpon_*` is gone, use `xpon-diag`.
 
 ## Source map
 

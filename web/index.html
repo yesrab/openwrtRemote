@@ -299,9 +299,9 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
   <div class="mod">
     <div class="mh"><span class="n">2</span><span class="t">diagnostics</span></div>
     <div class="toolbar">
-      <button class="key sm" data-cmd="cat /proc/gpon_health">health</button>
-      <button class="key sm" data-cmd="tail -n 80 /proc/gpon_log">gpon log</button>
-      <button class="key sm" data-cmd="cat /proc/gpon_prov">prov</button>
+      <button class="key sm" data-cmd="xpon-diag state 2>/dev/null || cat /proc/gpon_health">state</button>
+      <button class="key sm" data-cmd="if [ -f /proc/gpon_log ]; then tail -n 80 /proc/gpon_log; else xpon-diag report; fi">gpon log</button>
+      <button class="key sm" data-cmd="if [ -f /proc/gpon_prov ]; then cat /proc/gpon_prov; else xpon-diag rejects; fi">rejects</button>
       <button class="key sm" data-cmd="omcictl status">omcictl</button>
       <button class="key sm" data-cmd="ubus call omci.vlan status">vlan</button>
       <button class="key sm" data-cmd="ubus call xpon.public status">xpon</button>
@@ -345,7 +345,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
     </div>
     <div class="mod">
       <div class="mh"><span class="n">2</span><span class="t">catch u-boot</span><span class="m" id="catchState">idle</span></div>
-      <div class="hint">Hits Ctrl-C at the boot banner until the <code>9601D#</code> prompt shows.</div>
+      <div class="hint">Hits Ctrl-C at the boot banner until the <code>U-Boot&gt;</code> (or stock <code>9601D#</code>) prompt shows.</div>
       <div class="row"><button class="key or" id="catchReboot">reboot + catch</button><button class="key" id="catchArm">arm</button><button class="key sm rd" id="catchCancel">cancel</button></div>
       <div class="hint">arm = wait for you to power-cycle the onu.</div>
     </div>
@@ -353,7 +353,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <div class="mh"><span class="n">3</span><span class="t">u-boot keys</span><span class="m">types into console</span></div>
       <div class="toolbar" id="ubKeys"></div>
       <div class="row"><input id="ubCustom" placeholder="u-boot command" style="flex:1;min-width:0"><button class="key sm bk" id="ubSend">send</button></div>
-      <div class="hint">Nothing is erased or flashed unless you type it. Check <code>mtdparts</code> before any <code>sf erase</code>.</div>
+      <div class="hint">Nothing is erased or flashed unless you type it. New layout: u-boot 0x0, env 0x2b000, factory 0x2c000 (unit calibration: never erase), firmware 0x30000.</div>
     </div>
   </div>
   <div class="col">
@@ -435,7 +435,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
     <div class="toolbar">
       <button class="key sm" data-cmd="logread | tail -n 80">logread</button>
       <button class="key sm" data-cmd="dmesg | tail -n 80">dmesg</button>
-      <button class="key sm" data-cmd="ip -br addr; ip -br link">ip</button>
+      <button class="key sm" data-cmd="ip -br addr 2>/dev/null || ip addr">ip</button>
       <button class="key sm" data-cmd="bridge link 2>/dev/null || brctl show">bridge</button>
       <button class="key sm" data-cmd="free; df -h">mem/disk</button>
       <button class="key sm" data-cmd="top -bn1 | head -n 25">top</button>
@@ -793,7 +793,7 @@ function ponRender(vals) {
   $('#ponForm').innerHTML = PON_FIELDS.map(([k, label, hint]) => {
     const v = vals[k] ?? '';
     if (hint === 'bool') return `<div><label class="chk" style="margin-top:30px"><input type="checkbox" data-k="${k}" ${v === '1' ? 'checked' : ''}>${label}</label></div>`;
-    if (hint === 'select') return `<div><label class="f lbl">${label}</label><select data-k="${k}">${['auto','generic','nokia-alcl','dasan','huawei','fiberhome','zte'].map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
+    if (hint === 'select') return `<div><label class="f lbl">${label}</label><select data-k="${k}">${['auto','generic','nokia-alcl','dasan','huawei','fiberhome','zte','genexis'].map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
     return `<div><label class="f lbl">${label}</label><input data-k="${k}" value="${esc(v)}" placeholder="${esc(hint)}" ${/password/.test(k) ? 'type="password" autocomplete="new-password"' : ''}></div>`;
   }).join('');
 }
@@ -821,7 +821,7 @@ $('#ponSave').onclick = e => busy(e.target, async () => {
   cmds.push('uci commit omci');
   if (await runBatch(cmds)) { toast('saved · press apply'); ponLoad(); }
 });
-$('#ponApply').onclick = e => busy(e.target, async () => { const r = await sh('/etc/init.d/xpon-agent restart 2>&1', { timeout: 60 }); toast(r.ok ? 'omci restarted' : 'failed · ' + r.err, !r.ok); });
+$('#ponApply').onclick = e => busy(e.target, async () => { const r = await sh(`if [ -x /etc/init.d/omcid ]; then /etc/init.d/omcid restart && sleep 3 && ubus call omci.agent apply '{"device":0}'; else /etc/init.d/xpon-agent restart; fi 2>&1`, { timeout: 60 }); toast(okr(r) ? 'omci restarted' : 'failed · ' + (r.err || r.out), !okr(r)); });
 $('#ponRereg').onclick = e => busy(e.target, async () => {
   if (!confirm('Re-registering drops fibre traffic for a few seconds while the ONU re-ranges. Continue?')) return;
   const r = await sh(`ubus call omci.agent re_register '{"device":0}' 2>&1`);
@@ -845,14 +845,17 @@ async function lanRefresh() {
       ${eth[n] ? `<pre>${esc(eth[n].trim())}</pre>` : ''}
       ${isLan ? `<div class="row"><button class="key sm gr" onclick="lanCmd(this,'ip link set ${n} up')">enable</button><button class="key sm rd" onclick="lanCmd(this,'ip link set ${n} down')">disable</button>
         ${hasEth ? `<select style="width:auto" onchange="lanSpeed(this,'${n}')"><option value="">speed…</option><option value="auto">auto</option><option>10</option><option>100</option><option>1000</option>${n === 'lan2' ? '<option>2500</option>' : ''}</select>` : ''}</div>` : ''}</div>`;
-  }).join('') + (hasEth ? '' : '<div class="mod c12 hint">Install <code>ethtool</code> on the ONU to see and force link speed.</div>');
+  }).join('') + (hasEth ? '' : '<div class="mod c12 hint">This ONU image has no <code>ethtool</code>, so link speed is automatic.</div>');
 }
 async function lanCmd(btn, cmd) { await busy(btn, async () => { const r = await sh(cmd + ' 2>&1'); toast(okr(r) ? 'done' : 'failed · ' + (r.err || r.out), !okr(r)); }); lanRefresh(); }
 async function lanSpeed(sel, n) { const v = sel.value; if (!v) return; await lanCmd(sel, v === 'auto' ? `ethtool -s ${n} autoneg on` : `ethtool -s ${n} speed ${v} duplex full autoneg off`); sel.value = ''; }
+const maskOf = n => [0, 8, 16, 24].map(b => 256 - 2 ** (8 - Math.max(0, Math.min(8, n - b)))).join('.');
 async function lanIpLoad() {
   const r = await sh('uci -q show network.lan'); if (!r.ok) return;
   const o = uciParse(r.out);
-  $('#lanIp').value = o['network.lan.ipaddr'] || ''; $('#lanMask').value = o['network.lan.netmask'] || '';
+  // newer images store the address as 192.168.1.1/24, without a netmask option
+  const [ip, len] = (o['network.lan.ipaddr'] || '').replace(/'/g, '').split(' ')[0].split('/');
+  $('#lanIp').value = ip; $('#lanMask').value = len ? maskOf(+len) : o['network.lan.netmask'] || '';
   $('#lanGw').value = o['network.lan.gateway'] || ''; $('#lanDns').value = (o['network.lan.dns'] || '').replace(/'/g, '');
   lanIpLoaded = true;
 }
@@ -920,7 +923,7 @@ $('#termIn').onkeydown = e => { if (e.key === 'Enter') $('#termSend').onclick();
 function typeLine(s) { if (!ws || ws.readyState !== 1) { termOpen(); setTimeout(() => wsSend(s + '\r'), 800); } else wsSend(s + '\r'); }
 
 // ---------- 05 recovery ----------
-const UB = [['printenv','printenv'],['help','help'],['version','version'],['bdinfo','bdinfo'],['mtdparts','mtdparts'],['sf probe','sf probe 0'],['flinfo','flinfo'],['loady','loady'],['loadx','loadx'],['boot','boot'],['reset','reset']];
+const UB = [['printenv','printenv'],['help','help'],['version','version'],['bdinfo','bdinfo'],['sf probe','sf probe 0'],['bootmenu','bootmenu'],['loady','loady'],['loadx','loadx'],['boot','boot'],['reset','reset']];
 $('#ubKeys').innerHTML = UB.map(([l, c]) => `<button class="key sm" data-ub="${esc(c)}">${esc(l)}</button>`).join('');
 $$('[data-ub]').forEach(b => b.onclick = () => typeLine(b.dataset.ub));
 $('#ubSend').onclick = () => { const v = $('#ubCustom').value; if (v) { typeLine(v); $('#ubCustom').value = ''; } };

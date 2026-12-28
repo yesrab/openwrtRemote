@@ -10,7 +10,7 @@ ESP32-C3 Super Mini firmware that connects to the **serial console** of a VSOL V
 | **PON / GPON** | Edit the ONU identity in `/etc/config/omci`: GPON serial, SLID/PLOAM password, LOID and LOID password, vendor ID, equipment ID, HW/SW versions, OLT profile and laser transmit. Apply (restart OMCI), re-register, and diagnostics (`gpon_health`, `gpon_log`, `omcictl`, OMCI VLAN). |
 | **LAN ports** | Per-port status for lan1 (1G), lan2 (2.5G) and pon0. Enable or disable a port. Force speed (needs `ethtool`). Management IP of `br-lan`. |
 | **Terminal** | A full web terminal (xterm.js) attached to the ONU console. |
-| **Recovery** | Maintenance mode (no automatic console use). **Catch U-Boot**: reboots the ONU, or waits for you to power-cycle it, and hits Ctrl-C at the boot banner until the `9601D#` prompt appears. One-click U-Boot commands. **XMODEM / XMODEM-1K / YMODEM** sends to `loadx` / `loady`, or to `rx` / `lrz` on Linux. |
+| **Recovery** | Maintenance mode (no automatic console use). **Catch U-Boot**: reboots the ONU, or waits for you to power-cycle it, and hits Ctrl-C at the boot banner until the `U-Boot>` (or stock `9601D#`) prompt appears. One-click U-Boot commands. **XMODEM / XMODEM-1K / YMODEM** sends to `loadx` / `loady`, or to `rx` / `lrz` on Linux. |
 | **Files** | Push a file into the ONU through the shell (e.g. a firmware image into `/tmp`). Pull any file back as a download (configs, logs, `sysupgrade -b` backup). |
 | **LuCI** | **The real LuCI, tunnelled through the UART** (experimental and slow, see below). |
 | **Tools** | Run any command, a UCI editor for any config, re-login, and reboot the ONU. |
@@ -46,7 +46,7 @@ For everyday use, the Dashboard, PON and LAN pages are much faster than LuCI.
 
 1. **Recovery → reboot + catch** (or **arm**, then power-cycle the ONU). The remote switches to
    maintenance mode. When the boot banner appears, it sends Ctrl-C every 40 ms until it sees the
-   `9601D#` prompt. The terminal on the same page is now the U-Boot console.
+   `U-Boot>` prompt (`9601D#` in the stock U-Boot). The terminal on the same page is now the U-Boot console.
 2. **XMODEM / YMODEM:** pick the protocol and the file, then click **send**. The receiver command
    (`loady` or `loadx`, editable, e.g. `loady 0x80000000`) is typed for you. Then the file is streamed
    from your browser through the ESP: it is never stored on the ESP, so size isn't limited. Expect
@@ -171,7 +171,7 @@ If the Wi-Fi is unreachable for 60 s, the setup AP comes back. It keeps trying y
   nothing else is attached to the console.
 * **"login failed":** set the correct ONU root password in Setup. A password-less root works too.
 * While the ONU boots (U-Boot or kernel messages), the ESP waits about 90 s before it sends anything.
-  If it ever finds the ONU stopped at the U-Boot prompt (`9601D#`), it types `boot`.
+  If it ever finds the ONU stopped at the U-Boot prompt (`U-Boot>` or `9601D#`), it types `boot`.
 * Kernel messages are silenced on the console after login (`dmesg -n 1`), so they can't corrupt
   transfers. Turn this off in Setup if you want them in the terminal.
 * While you type in the Terminal, background dashboard polling pauses for 20 s, so it doesn't type into
