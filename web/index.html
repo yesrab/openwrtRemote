@@ -211,6 +211,8 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
 .nets div:hover{background:rgba(0,0,0,.05)}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--kdk);color:var(--kdk-t);padding:10px 16px;border-radius:10px;font-size:12px;display:none;z-index:40;max-width:92vw;border-left:4px solid var(--or)}
 .toast.bad{border-left-color:var(--rd)}
+html:not(.g3) .g3only,.g3 .rtkonly{display:none!important}
+.e8only,.e8 .c3only{display:none!important}.e8 .e8only{display:inline!important}
 </style>
 </head>
 <body>
@@ -276,7 +278,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <div class="row" style="margin-bottom:0"><label class="chk" style="margin:0"><input type="checkbox" id="dashAuto" checked>auto 15 s</label><span class="lbl" id="dashTime"></span></div>
     </div>
     <div class="mod c12">
-      <div class="mh"><span class="n">4</span><span class="t">ports</span><span class="m">br-lan = lan1 + lan2 + pon0</span></div>
+      <div class="mh"><span class="n">4</span><span class="t">ports</span><span class="m" id="dBr">br-lan</span></div>
       <table><thead><tr><th>port</th><th>state</th><th>speed</th><th>rx</th><th>tx</th><th>mac</th></tr></thead><tbody id="dLinks"></tbody></table>
     </div>
   </div>
@@ -294,18 +296,20 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <button class="key bk" id="ponApply">apply · restart omci</button>
       <button class="key rd" id="ponRereg">re-register</button>
     </div>
-    <div class="hint">Empty = keep the driver's value. <b>save</b> writes uci, <b>apply</b> restarts OMCI so the OLT sees the new identity.</div>
+    <div class="hint">Empty = keep the driver's value. <span class="rtkonly"><b>save</b> writes uci, <b>apply</b> restarts OMCI so the OLT sees the new identity.</span><span class="g3only"><b>save</b> is live on this ONU: a changed identity makes it register again within seconds. <b>apply</b> repeats it.</span></div>
   </div>
   <div class="mod">
     <div class="mh"><span class="n">2</span><span class="t">diagnostics</span></div>
     <div class="toolbar">
-      <button class="key sm" data-cmd="xpon-diag state 2>/dev/null || cat /proc/gpon_health">state</button>
-      <button class="key sm" data-cmd="if [ -f /proc/gpon_log ]; then tail -n 80 /proc/gpon_log; else xpon-diag report; fi">gpon log</button>
-      <button class="key sm" data-cmd="if [ -f /proc/gpon_prov ]; then cat /proc/gpon_prov; else xpon-diag rejects; fi">rejects</button>
+      <button class="key sm rtkonly" data-cmd="xpon-diag state 2>/dev/null || cat /proc/gpon_health">state</button>
+      <button class="key sm rtkonly" data-cmd="if [ -f /proc/gpon_log ]; then tail -n 80 /proc/gpon_log; else xpon-diag report; fi">gpon log</button>
+      <button class="key sm rtkonly" data-cmd="if [ -f /proc/gpon_prov ]; then cat /proc/gpon_prov; else xpon-diag rejects; fi">rejects</button>
       <button class="key sm" data-cmd="omcictl status">omcictl</button>
       <button class="key sm" data-cmd="ubus call omci.vlan status">vlan</button>
-      <button class="key sm" data-cmd="ubus call xpon.public status">xpon</button>
-      <button class="key sm" data-cmd="logread | grep -iE 'omci|gpon|pon0|ploam' | tail -n 60">syslog</button>
+      <button class="key sm rtkonly" data-cmd="ubus call xpon.public status">xpon</button>
+      <button class="key sm g3only" data-cmd="omcictl mib list">mib</button>
+      <button class="key sm g3only" data-cmd="ethtool -S pon0 2>&1 | grep -v ': 0$'">counters</button>
+      <button class="key sm" data-cmd="{ logread 2>/dev/null || dmesg; } | grep -iE 'omci|gpon|pon0|ploam' | tail -n 60">syslog</button>
     </div>
     <pre id="ponOut" class="fill">select a diagnostic</pre>
   </div>
@@ -313,7 +317,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
 
 <!-- 03 PORTS -->
 <section id="lan">
-  <div class="row" style="margin-top:0"><button class="key or" id="lanRefresh">refresh</button><span class="lbl">lan1 1 GbE · lan2 2.5 GbE · pon0 fibre</span></div>
+  <div class="row" style="margin-top:0"><button class="key or" id="lanRefresh">refresh</button><span class="lbl rtkonly">lan1 1 GbE · lan2 2.5 GbE · pon0 fibre</span><span class="lbl g3only">lan ethernet · pon0 fibre</span></div>
   <div class="grid" id="lanCards"></div>
   <div class="grid" style="margin-top:12px">
     <div class="mod c12">
@@ -345,7 +349,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
     </div>
     <div class="mod">
       <div class="mh"><span class="n">2</span><span class="t">catch u-boot</span><span class="m" id="catchState">idle</span></div>
-      <div class="hint">Hits Ctrl-C at the boot banner until the <code>U-Boot&gt;</code> (or stock <code>9601D#</code>) prompt shows.</div>
+      <div class="hint">Hits Ctrl-C at the boot banner until the <code>U-Boot&gt;</code><span class="rtkonly"> (or stock <code>9601D#</code>)</span> prompt shows.<span class="g3only"> Needs the OpenWrt U-Boot, not TP-Link's own bootloader.</span></div>
       <div class="row"><button class="key or" id="catchReboot">reboot + catch</button><button class="key" id="catchArm">arm</button><button class="key sm rd" id="catchCancel">cancel</button></div>
       <div class="hint">arm = wait for you to power-cycle the onu.</div>
     </div>
@@ -389,7 +393,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <label class="f lbl">destination</label><input id="pDest" placeholder="/tmp/filename">
       <div class="row"><button class="key nv" id="pStart">push</button><button class="key rd" id="pCancel">abort</button><span class="lbl" id="pState"></span></div>
       <div class="prog"><i id="pBar"></i></div>
-      <div class="hint">Written in 12 KB pieces through the console (base64 when the ONU has ucode), about 6-8 KB/s. Use <code>/tmp</code> (RAM) for firmware images, then run <code>sysupgrade</code> in the terminal if you mean to.</div>
+      <div class="hint">Written in small pieces through the console (base64 when the ONU has ucode), about 6-8 KB/s. For an OpenWrt upgrade use <b>sysupgrade</b> below.</div>
     </div>
     <div class="mod c6">
       <div class="mh"><span class="n">2</span><span class="t">pull from onu</span><span class="m">gzip · download</span></div>
@@ -399,10 +403,22 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
         <button class="key sm" data-pull="/etc/config/omci">omci</button>
         <button class="key sm" data-pull="/etc/config/network">network</button>
         <button class="key sm" data-pull="/etc/config/system">system</button>
-        <button class="key sm" data-pull="/proc/gpon_log">gpon_log</button>
+        <button class="key sm rtkonly" data-pull="/proc/gpon_log">gpon_log</button>
         <button class="key sm" id="gBackup">config backup</button>
       </div>
       <div class="hint">Files are gzipped on the ONU and must fit in the remote's flash (about 1 MB compressed). <b>config backup</b> runs <code>sysupgrade -b</code> first.</div>
+    </div>
+    <div class="mod c12">
+      <div class="mh"><span class="n">3</span><span class="t">sysupgrade</span><span class="m" id="uBoard">openwrt on the onu</span></div>
+      <div class="form" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
+        <div><label class="f lbl">sysupgrade image</label><input type="file" id="uFile" accept=".bin,.itb,.img"></div>
+        <div><label class="f lbl">or url · only if the onu has a network</label><input id="uUrl" placeholder="http://192.168.1.10/sysupgrade.bin"></div>
+      </div>
+      <label class="chk"><input type="checkbox" id="uKeep" checked>keep the onu's settings</label>
+      <div class="row"><button class="key or" id="uStart">upgrade onu</button><button class="key rd" id="uCancel" disabled>abort</button><button class="key sm" id="uBackup">config backup</button><span class="lbl" id="uState"></span></div>
+      <div class="prog"><i id="uBar"></i></div>
+      <pre id="uLog" style="display:none"></pre>
+      <div class="hint">Checks that the image is made for this ONU, copies it over the console, compares its checksum, runs <code>sysupgrade</code> and waits for the new system. A 4 MB image takes roughly 10 minutes to copy; keep this page open until then. <b>Don't cut the power while it writes.</b></div>
     </div>
   </div>
 </section>
@@ -412,9 +428,9 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
   <div class="grid">
     <div class="mod c8">
       <div class="mh"><span class="n">1</span><span class="t">luci over serial</span><span class="m">experimental</span></div>
-      <p style="margin-top:0">The real LuCI, tunnelled through the UART: each request is typed into the ONU, fetched from uhttpd on 127.0.0.1, gzipped and sent back. At 115200 baud that's slow. LuCI's styles and scripts (88 files, about 230 KB) are preloaded into this remote's flash in one pass (about a minute, done automatically once the console is idle), so pages only wait for their live data.</p>
+      <p style="margin-top:0">The real LuCI, tunnelled through the UART: each request is typed into the ONU, fetched from uhttpd on 127.0.0.1, gzipped and sent back. At 115200 baud that's slow. LuCI's styles and scripts (88 files, about 230 KB) are <span class="c3only">preloaded into this remote's flash in one pass (about a minute, done automatically once the console is idle)</span><span class="e8only">kept in this remote's flash after their first use, so the first visit takes a few minutes</span>; after that pages only wait for their live data.</p>
       <div class="hint">Not supported: file uploads (sysupgrade, backup restore) and HTTPS. Log in with the ONU's root password. Close live status pages when done; they keep the console busy.</div>
-      <div class="row"><button class="key or" id="luciOpen">open luci</button><a class="key" href="/cgi-bin/luci/" target="_blank">new tab ↗</a><button class="key nv" id="luciPreload">preload files</button><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
+      <div class="row"><button class="key or" id="luciOpen">open luci</button><a class="key" href="/cgi-bin/luci/" target="_blank">new tab ↗</a><button class="key nv c3only" id="luciPreload">preload files</button><button class="key" id="luciNoRedir">disable https redirect</button><button class="key rd" id="luciClear">clear cache</button></div>
     </div>
     <div class="mod c4">
       <div class="mh"><span class="n">2</span><span class="t">tunnel</span></div>
@@ -433,11 +449,11 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
     <div class="mh"><span class="n">1</span><span class="t">run command</span></div>
     <div class="row" style="margin-top:0"><input id="cmdIn" placeholder="ip -br addr" style="flex:1;min-width:0"><input id="cmdTo" value="20" style="width:60px" title="timeout s"><button class="key nv" id="cmdRun">run</button></div>
     <div class="toolbar">
-      <button class="key sm" data-cmd="logread | tail -n 80">logread</button>
+      <button class="key sm" data-cmd="{ logread 2>/dev/null || dmesg; } | tail -n 80">logread</button>
       <button class="key sm" data-cmd="dmesg | tail -n 80">dmesg</button>
       <button class="key sm" data-cmd="ip -br addr 2>/dev/null || ip addr">ip</button>
-      <button class="key sm" data-cmd="bridge link 2>/dev/null || brctl show">bridge</button>
-      <button class="key sm" data-cmd="free; df -h">mem/disk</button>
+      <button class="key sm" data-cmd="bridge link 2>/dev/null || brctl show 2>/dev/null || ls /sys/class/net/br-lan/brif">bridge</button>
+      <button class="key sm" data-cmd="free 2>/dev/null || head -n 5 /proc/meminfo; df -h 2>/dev/null || cat /proc/mounts">mem/disk</button>
       <button class="key sm" data-cmd="top -bn1 | head -n 25">top</button>
       <button class="key sm" data-cmd="cat /proc/mtd; cat /proc/cmdline">mtd</button>
     </div>
@@ -490,8 +506,8 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <label class="chk"><input type="checkbox" name="onuPassClear">no password</label>
       <div class="form" style="grid-template-columns:1.3fr 1fr 1fr">
         <div><label class="f lbl">baud</label><input name="baud" id="sBaud"></div>
-        <div><label class="f lbl">rx gpio</label><input name="rxPin" id="sRx"></div>
-        <div><label class="f lbl">tx gpio</label><input name="txPin" id="sTx"></div>
+        <div><label class="f lbl">rx gpio</label><input name="rxPin" id="sRx" class="pinfix"></div>
+        <div><label class="f lbl">tx gpio</label><input name="txPin" id="sTx" class="pinfix"></div>
       </div>
       <div class="form" style="grid-template-columns:1fr 2fr">
         <div><label class="f lbl">button gpio</label><input name="btnPin" id="sBtn" placeholder="empty = none"></div>
@@ -501,16 +517,29 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <label class="chk"><input type="checkbox" name="luciCache" id="sCache">cache luci static files</label>
       <div class="mh" style="margin-top:14px"><span class="n">↯</span><span class="t">uart link</span><span class="m" id="linkState">?</span></div>
       <div class="kv" id="linkKv"></div>
-      <div class="row"><button type="button" class="key sm bk" id="linkTest">test link</button><button type="button" class="key sm" id="wireDetect">detect wiring</button><button type="button" class="key sm" id="wireSwap">swap tx/rx</button></div>
-      <label class="chk"><input type="checkbox" name="autoSwap" id="sSwap">auto-fix reversed tx/rx in software</label>
+      <div class="row"><button type="button" class="key sm bk" id="linkTest">test link</button><button type="button" class="key sm" id="wireDetect">detect wiring</button><button type="button" class="key sm c3only" id="wireSwap">swap tx/rx</button></div>
+      <label class="chk c3only"><input type="checkbox" name="autoSwap" id="sSwap">auto-fix reversed tx/rx in software</label>
       <pre id="linkOut" style="display:none"></pre>
+    </div>
+    <div class="mod c12">
+      <div class="mh"><span class="n">4</span><span class="t">oled display</span><span class="m" id="oledState">?</span></div>
+      <div class="form" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr))">
+        <div><label class="f lbl">controller</label><select name="oled" id="sOled"><option value="1">auto</option><option value="2">sh1106 (1.3")</option><option value="3">ssd1306 (0.96")</option><option value="0">off</option></select></div>
+        <div><label class="f lbl">sda / scl gpio</label><div style="display:flex;gap:6px"><input name="sdaPin" id="sSda"><input name="sclPin" id="sScl"></div></div>
+        <div><label class="f lbl">brightness</label><select name="oledBright" id="sObri"><option value="1">low</option><option value="2">normal</option><option value="3">full</option></select></div>
+        <div><label class="f lbl">at night</label><select name="oledNight" id="sOnig"><option value="0">no change</option><option value="1">dim</option><option value="2">display off</option></select></div>
+        <div><label class="f lbl">night from / to</label><div style="display:flex;gap:6px"><input type="time" id="sOnf" style="min-width:0;padding:9px 6px"><input type="time" id="sOnt" style="min-width:0;padding:9px 6px"></div></div>
+        <div><label class="f lbl">change page</label><select name="oledSecs" id="sOsec"><option value="4">every 4 s</option><option value="7">every 7 s</option><option value="10">every 10 s</option><option value="20">every 20 s</option><option value="60">every minute</option><option value="0">only by hand</option></select></div>
+      </div>
+      <div class="row" id="oPages" style="gap:4px 16px"></div>
+      <div class="row"><label class="chk"><input type="checkbox" name="oledFlip" id="sOflip">rotate 180°</label><label class="chk"><input type="checkbox" name="clock12" id="sC12">12-hour clock</label><button type="button" class="key sm" id="oNext">next page</button></div>
     </div>
   </div>
   <div class="row"><button class="key nv" id="saveBtn">save</button><span class="lbl" id="saveState"></span></div>
   </form>
   <div class="grid">
     <div class="mod c6">
-      <div class="mh"><span class="n">4</span><span class="t">this remote</span></div>
+      <div class="mh"><span class="n">5</span><span class="t">this remote</span></div>
       <div class="kv" id="espInfo"></div>
       <div class="row"><button class="key" id="espReboot">restart</button><button class="key rd" id="espReset">factory reset</button></div>
       <div class="row"><a class="key sm" href="/api/settings/export">export settings</a>
@@ -518,7 +547,7 @@ details summary{cursor:pointer;font-size:9px;letter-spacing:.14em;text-transform
       <div class="hint">Firmware updates (here or <code>pio run -e ota -t upload</code>) keep all settings. The export is only needed after a full flash erase. It contains your passwords.</div>
     </div>
     <div class="mod c6">
-      <div class="mh"><span class="n">5</span><span class="t">firmware update</span><span class="m">ota</span></div>
+      <div class="mh"><span class="n">6</span><span class="t">firmware update</span><span class="m">ota</span></div>
       <input type="file" id="fwFile" accept=".bin">
       <div class="row"><button class="key nv" id="fwBtn">upload firmware.bin</button><span class="lbl" id="fwState"></span></div>
       <div class="prog"><i id="fwBar"></i></div>
@@ -578,6 +607,10 @@ async function api(path, data) {
   try { const r = await fetch(path, o); if (r.status === 401 && path !== '/api/login') { location.reload(); return { ok: false, err: 'login required' }; } return await r.json().catch(() => ({ ok: false, err: 'HTTP ' + r.status })); }
   catch (e) { return { ok: false, err: e.message }; }
 }
+// tells the display on the remote what is going on here; m: v done, x failed, ! attention, * busy
+const oledOn = () => ((info || {}).oled || {}).status === 'ok';
+function ev(t, a, m) { if (oledOn()) api('/api/oled/event', { t, a: a || '', m: m || 'v' }); }
+const evDone = (ok, t, a) => ev(ok ? t : 'Failed', a, ok ? 'v' : 'x');
 async function sh(cmd, opt = {}) {
   const d = { cmd }; if (opt.bg) d.bg = 1; if (opt.timeout) d.timeout = opt.timeout;
   return api('/api/exec', d);
@@ -613,18 +646,36 @@ function showTab(t) {
   if (t === 'luci') luciStats();
   if (t === 'dash' && !lastStatus) dashRefresh(true);
   history.replaceState(null, '', '#' + t);
+  const page = { dash: 0, pon: 1, lan: 3, tools: 4, setup: 5 }[t], name = { term: 'Terminal', boot: 'Recovery', files: 'Files', luci: 'LuCI' }[t];
+  if (oledOn()) name ? ev(name, 'open') : api('/api/oled/event', { page });
 }
 $$('#nav .nk').forEach(b => b.onclick = () => { showTab(b.dataset.t); document.body.classList.remove('menu'); });
 $('#menuBtn').onclick = e => { e.stopPropagation(); document.body.classList.toggle('menu'); };
 document.addEventListener('click', e => { if (!e.target.closest('#nav')) document.body.classList.remove('menu'); });
-$$('[data-cmd]').forEach(b => b.onclick = () => busy(b, () => shOut(b.dataset.cmd, b.closest('section').id === 'pon' ? '#ponOut' : '#cmdOut')));
+$$('[data-cmd]').forEach(b => b.onclick = () => busy(b, async () => { ev('Running', b.textContent.trim(), '*'); const r = await shOut(b.dataset.cmd, b.closest('section').id === 'pon' ? '#ponOut' : '#cmdOut'); evDone(r.ok, 'Done', b.textContent.trim()); }));
+
+// ---------- onu model ----------
+let isG3 = false;  // TP-Link XZ000-G3 v1/v2 (Airoha); everything else is treated as the V2802RH (Realtek)
+function setOnu(board) {
+  const g3 = /^tplink,xz000-g3/.test(board || '');
+  if (!board || g3 === isG3) return;
+  isG3 = g3; document.documentElement.classList.toggle('g3', g3);
+  ubRender(); if (ponLoaded) ponRender(ponOrig);
+}
 
 // ---------- header ----------
+let clockSent = false;
 async function pollInfo() {
   const r = await api('/api/info');
   if (!r.fw) { led('#lWifi', 'r'); $('#tWifi').textContent = 'remote offline'; return; }
   info = r;
+  const tz = -new Date().getTimezoneOffset();  // the display's clock: local offset, and the time if the remote has none
+  if (r.cfg && !clockSent && (r.cfg.tzMin !== tz || !(r.oled || {}).time)) { clockSent = true; api('/api/time', { utc: Math.floor(Date.now() / 1000), tz }); }
+  const e8 = r.board === 'esp8266';
+  document.documentElement.classList.toggle('e8', e8);
+  $$('.pinfix').forEach(i => i.readOnly = e8);
   const c = r.console;
+  setOnu(c.onu);
   led('#lCon', c.raw ? 'y' : c.state === 'ready' ? 'g' : /log|install|boot|transfer/.test(c.state) ? 'o' : c.state === 'unknown' ? '' : 'r');
   $('#tCon').textContent = c.state + (c.busy ? ' · busy' : '') + (c.queue ? ' · ' + c.queue + ' queued' : '');
   $('#tCon').title = c.lastError || '';
@@ -646,8 +697,8 @@ async function pollInfo() {
   $('#linkWhy').textContent = `no signal on rx gpio${c.rxPin}: cable unplugged, onu powered off, or tx/rx swapped`;
   let why = {
     alive: 'receiving data from the onu',
-    silent: 'line is driven but nothing heard: check tx/rx are not swapped, then press test link',
-    garbled: `${c.garbled}% unreadable bytes: wrong baud rate? (vsol default 115200)`,
+    silent: (e8 ? '' : 'line is driven but ') + 'nothing heard: check tx/rx are not swapped, then press test link',
+    garbled: `${c.garbled}% unreadable bytes: wrong baud rate? (default 115200)`,
     unplugged: 'rx line floats low: check gnd + onu tx → esp rx, and that the onu is on',
     reversed: 'onu answers only with tx/rx swapped: press detect wiring with auto-fix on, or swap the wires',
     'reversed?': 'our tx pin is driven from outside: onu tx is probably on esp tx. press detect wiring'
@@ -668,7 +719,7 @@ async function pollInfo() {
   if (c.gaspAgo >= 0 && c.gaspAgo < 120000 && !c.session) { led('#lPon', 'r'); $('#tPon').textContent = 'power lost'; }
   const b = r.button || {};
   $('#btnState').innerHTML = b.pin < 0 ? 'not configured' : b.pressing ? `<span class="o">pressed · ${Math.ceil(b.left / 1000)} s</span>`
-    : { released: 'wired · released', pressed: '<span class="bad">pressed on the onu</span>', unwired: '<span class="warn">not wired?</span>' }[b.line] || b.line;
+    : { released: 'wired · released', pressed: '<span class="bad">pressed on the onu</span>', unwired: '<span class="warn">not wired?</span>', high: 'released or not wired' }[b.line] || b.line;
   $('#hdrOut').hidden = !(r.cfg && r.cfg.adminPassSet);
   $('#btnPinTxt').textContent = b.pin >= 0 ? b.pin : '?';
 }
@@ -690,6 +741,7 @@ const ONU_STATES = { 1: 'initial', 2: 'standby', 3: 'serial number', 4: 'ranging
 $('#dCells').innerHTML = [1,2,3,4,5,6,7].map(i => `<div data-s="${i}">O${i}</div>`).join('');
 $('#dVbar').innerHTML = '<i></i>'.repeat(14);
 function dbm(nw) { nw = +nw; if (!isFinite(nw) || nw <= 0) return null; return 10 * Math.log10(nw / 1e6); }
+const floorDbm = nw => { const v = dbm(nw); return v === null || v <= -35 ? null : v; };  // below any receiver's range = nothing there
 function rxCls(v) { if (v === null || v > -8 || v < -28) return 'r'; if (v < -25) return 'y'; return 'g'; }
 function flat(o, p = '', out = []) { if (o && typeof o === 'object') { for (const k in o) flat(o[k], p ? p + '.' + k : k, out); } else out.push([p, o]); return out; }
 async function dashRefresh(manual) {
@@ -711,12 +763,15 @@ async function dashRefresh(manual) {
   let state = st.state;
   if (state === undefined) { const m = (s.health || '').match(/onu_state:\s*(\d+)/); if (m) state = +m[1]; }
   const sOk = state == 5;
-  $('#dState').innerHTML = state !== undefined ? `<span class="${sOk ? 'cb' : 'co'}">O${state}</span>` : '--';
-  $('#dStateTxt').textContent = ONU_STATES[state] || 'no omci data';
-  $$('#dCells div').forEach(d => { const on = d.dataset.s == state; d.className = on ? 'on' + (sOk ? ' ok' : '') : ''; });
+  // no fibre: the XZ000-G3 driver still says O2, and its sensor bottoms out at 100 nW (-40 dBm) instead of 0
+  const rxNw = st.bosa_rx_power_nw ?? ddm.rx_nw, rx = floorDbm(rxNw), tx = floorDbm(st.bosa_tx_power_nw ?? ddm.tx_nw);
+  const dark = rxNw !== undefined && rx === null && !sOk;
+  $('#dState').innerHTML = dark ? '<span class="cr">los</span>' : state !== undefined ? `<span class="${sOk ? 'cb' : 'co'}">O${state}</span>` : '--';
+  $('#dStateTxt').textContent = dark ? 'no light on the fibre' + (state !== undefined ? ` · driver reports O${state}` : '') : ONU_STATES[state] || 'no omci data';
+  $$('#dCells div').forEach(d => { const on = d.dataset.s == state && !dark; d.className = on ? 'on' + (sOk ? ' ok' : '') : ''; });
   $('#dMode').textContent = xp.mode || 'gpon';
-  led('#lPon', state === undefined ? '' : sOk ? 'g' : 'r');
-  $('#tPon').textContent = state !== undefined ? 'pon O' + state : 'pon';
+  led('#lPon', dark ? 'r' : state === undefined ? '' : sOk ? 'g' : 'r');
+  $('#tPon').textContent = dark ? 'no light' : state !== undefined ? 'pon O' + state : 'pon';
   const id = st.identity || {}, olt = st.olt || {};
   kv('#dPonKv', [
     ['onu id', st.onu_id], ['serial', id.serial || id.serial_number],
@@ -727,7 +782,6 @@ async function dashRefresh(manual) {
     ['omci', st.agent_operational !== undefined ? (st.agent_operational ? 'operational' : 'down') : undefined]
   ]);
 
-  const rx = dbm(st.bosa_rx_power_nw ?? ddm.rx_nw), tx = dbm(st.bosa_tx_power_nw ?? ddm.tx_nw);
   $('#dRx').innerHTML = rx === null ? '<span class="cr">los</span>' : `<span class="${{ g: 'cw', y: 'co', r: 'cr' }[rxCls(rx)]}">${rx.toFixed(1)}</span><small>dBm</small>`;
   $('#dTx').innerHTML = tx === null ? '<span style="color:var(--oled-mute)">off</span>' : `${tx.toFixed(1)}<small>dBm</small>`;
   $('#roTemp').innerHTML = (st.bosa_temperature_mc ?? ddm.temp_mc) !== undefined ? ((st.bosa_temperature_mc ?? ddm.temp_mc) / 1000).toFixed(1) + '<small>°c</small>' : '--';
@@ -751,9 +805,11 @@ async function dashRefresh(manual) {
     ['memory', mem.total ? bytes(mem.total - (mem.available || mem.free)) + ' / ' + bytes(mem.total) : undefined],
     ['lan ip', lanLines[0]]
   ]);
+  setOnu(board.board_name);
   if (board.model) $('#onuName').textContent = board.model + ' · ' + (xp.mode || 'gpon');
 
   const rows = (s.links || '').trim().split('\n').filter(Boolean).map(l => l.split(' '));
+  $('#dBr').textContent = 'br-lan = ' + rows.map(r => r[0]).filter(n => n !== 'br-lan').join(' + ');
   $('#dLinks').innerHTML = rows.map(([n, op, car, sp, dup, rxb, txb, mac]) => {
     const up = op === 'up' || car === '1';
     return `<tr><td><b>${esc(n)}</b></td><td><span class="led"><span class="${up ? 'g' : ''}"></span>${esc(op)}</span></td><td class="num">${sp > 0 ? sp + ' Mb/s ' + (dup || '') : '-'}</td><td class="num">${bytes(rxb)}</td><td class="num">${bytes(txb)}</td><td class="lbl">${esc(mac)}</td></tr>`;
@@ -768,7 +824,7 @@ async function dashRefresh(manual) {
   $('#dRaw').innerHTML = raw || '<p class="lbl">no data</p>';
 }
 $('#dashRefresh').onclick = e => busy(e.target, () => dashRefresh(true));
-setInterval(() => { if (curTab === 'dash' && $('#dashAuto').checked && !document.hidden && !(info.console && info.console.raw)) dashRefresh(false); }, 15000);
+setInterval(() => { if (curTab === 'dash' && !upRun && $('#dashAuto').checked && !document.hidden && !(info.console && info.console.raw)) dashRefresh(false); }, 15000);
 
 // ---------- 02 pon ----------
 const PON_FIELDS = [
@@ -777,8 +833,10 @@ const PON_FIELDS = [
   ['vendor_id', 'vendor id', 'HWTC'], ['equipment_id', 'equipment id', ''],
   ['hardware_version', 'hardware version', ''], ['software_version_0', 'software version 0', ''],
   ['software_version_1', 'software version 1', ''], ['olt_profile', 'olt profile', 'select'],
-  ['transmit', 'laser on at boot', 'bool'], ['permissive', 'permissive omci', 'bool'],
+  ['transmit', 'laser on at boot', 'bool', 'rtk'], ['permissive', 'permissive omci', 'bool'],
+  ['dying_gasp', 'report power loss to the olt', 'bool', 'g3'], ['reboot', 'let the olt reboot the onu', 'bool', 'g3'],
 ];
+const OLT_PROFILES = ['auto','generic','nokia-alcl','dasan','huawei','fiberhome','zte'];
 let ponLoaded = false, ponOrig = {};
 function uciParse(out) {
   const o = {};
@@ -790,10 +848,11 @@ function uciParse(out) {
   return o;
 }
 function ponRender(vals) {
-  $('#ponForm').innerHTML = PON_FIELDS.map(([k, label, hint]) => {
-    const v = vals[k] ?? '';
+  $('#ponForm').innerHTML = PON_FIELDS.filter(f => !f[3] || f[3] === (isG3 ? 'g3' : 'rtk')).map(([k, label, hint]) => {
+    const v = vals[k] ?? '', profs = isG3 ? OLT_PROFILES : [...OLT_PROFILES, 'genexis'];
+    if (v && !profs.includes(v)) profs.push(v);
     if (hint === 'bool') return `<div><label class="chk" style="margin-top:30px"><input type="checkbox" data-k="${k}" ${v === '1' ? 'checked' : ''}>${label}</label></div>`;
-    if (hint === 'select') return `<div><label class="f lbl">${label}</label><select data-k="${k}">${['auto','generic','nokia-alcl','dasan','huawei','fiberhome','zte','genexis'].map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
+    if (hint === 'select') return `<div><label class="f lbl">${label}</label><select data-k="${k}">${profs.map(o => `<option ${o === v ? 'selected' : ''}>${o}</option>`).join('')}</select></div>`;
     return `<div><label class="f lbl">${label}</label><input data-k="${k}" value="${esc(v)}" placeholder="${esc(hint)}" ${/password/.test(k) ? 'type="password" autocomplete="new-password"' : ''}></div>`;
   }).join('');
 }
@@ -819,26 +878,31 @@ $('#ponSave').onclick = e => busy(e.target, async () => {
   });
   if (!cmds.length) { toast('nothing changed'); return; }
   cmds.push('uci commit omci');
-  if (await runBatch(cmds)) { toast('saved · press apply'); ponLoad(); }
+  ev('Saving', 'fibre settings', '*');
+  const ok = await runBatch(cmds); evDone(ok, 'Saved', 'fibre settings');
+  if (ok) { toast(isG3 ? 'saved · applied by the onu' : 'saved · press apply'); ponLoad(); }
 });
-$('#ponApply').onclick = e => busy(e.target, async () => { const r = await sh(`if [ -x /etc/init.d/omcid ]; then /etc/init.d/omcid restart && sleep 3 && ubus call omci.agent apply '{"device":0}'; else /etc/init.d/xpon-agent restart; fi 2>&1`, { timeout: 60 }); toast(okr(r) ? 'omci restarted' : 'failed · ' + (r.err || r.out), !okr(r)); });
+$('#ponApply').onclick = e => busy(e.target, async () => { ev('Applying', 'fibre settings', '*'); const r = await sh(`if [ -x /etc/init.d/omcid ]; then /etc/init.d/omcid restart && sleep 3 && ubus call omci.agent apply '{"device":0}'; elif [ -x /etc/init.d/xpon-agent ]; then /etc/init.d/xpon-agent restart; else ubus call omci.agent apply '{"device":0}'; fi 2>&1`, { timeout: 60 }); toast(okr(r) ? (isG3 ? 'configuration applied' : 'omci restarted') : 'failed · ' + (r.err || r.out), !okr(r)); });
 $('#ponRereg').onclick = e => busy(e.target, async () => {
   if (!confirm('Re-registering drops fibre traffic for a few seconds while the ONU re-ranges. Continue?')) return;
-  const r = await sh(`ubus call omci.agent re_register '{"device":0}' 2>&1`);
+  ev('Registering', 'fibre restarts', '*');
+  // the XZ000-G3 agent has no re_register: its driver restarts the PON session when the agent is toggled
+  const r = await sh(isG3 ? `ubus call omci.agent agent_set '{"device":0,"enabled":0}'; sleep 2; ubus call omci.agent agent_set '{"device":0,"enabled":1}' 2>&1`
+    : `ubus call omci.agent re_register '{"device":0}' 2>&1`);
   toast(okr(r) ? 're-register requested' : 'failed · ' + (r.err || r.out), !okr(r));
 });
 
 // ---------- 03 ports ----------
 let lanIpLoaded = false;
 async function lanRefresh() {
-  const r = await sh('sh /tmp/owr.sh links; command -v ethtool >/dev/null && for i in lan1 lan2; do echo "##$i"; ethtool $i 2>/dev/null | grep -E "Speed|Duplex|Auto-negotiation|Link detected"; done');
+  const r = await sh('sh /tmp/owr.sh links; command -v ethtool >/dev/null && for i in lan lan1 lan2; do [ -d /sys/class/net/$i ] || continue; echo "##$i"; ethtool $i 2>/dev/null | grep -E "Speed|Duplex|Auto-negotiation|Link detected"; done');
   if (!r.ok) { toast(r.err, 1); return; }
   const first = r.out.split(/\n(?=##)/)[0];
   const links = first.trim().split('\n').filter(l => /^(lan|pon|br)/.test(l)).map(l => l.split(' '));
   const eth = sections(r.out), hasEth = /##lan/.test(r.out);
-  $('#lanCards').innerHTML = links.filter(l => ['lan1','lan2','pon0'].includes(l[0])).map(([n, op, car, sp, dup, rxb, txb, mac]) => {
+  $('#lanCards').innerHTML = links.filter(l => ['lan','lan1','lan2','pon0'].includes(l[0])).map(([n, op, car, sp, dup, rxb, txb, mac]) => {
     const up = op === 'up' || car === '1', isLan = n !== 'pon0';
-    return `<div class="mod c4"><div class="mh"><span class="n">${n === 'pon0' ? 'pon' : n.slice(-1).padStart(2, '0')}</span><span class="t">${n}</span><span class="m">${n === 'lan1' ? '1 gbe' : n === 'lan2' ? '2.5 gbe' : 'gpon'}</span></div>
+    return `<div class="mod c4"><div class="mh"><span class="n">${n === 'pon0' ? 'pon' : (n.slice(3) || '1').padStart(2, '0')}</span><span class="t">${n}</span><span class="m">${n === 'lan1' ? '1 gbe' : n === 'lan2' ? '2.5 gbe' : isLan ? 'ethernet' : 'gpon'}</span></div>
       <div class="port"><div class="jack ${up ? 'up' : ''} ${isLan ? '' : 'fib'}"><i></i><i></i></div>
       <div><div style="font-size:22px;font-weight:700" class="${up ? 'ok' : 'bad'}">${up ? (sp > 0 ? (sp >= 1000 ? sp / 1000 + 'G' : sp + 'M') : 'up') : 'down'}</div><div class="lbl">${esc(dup || '')}</div></div></div>
       <div class="kv" style="margin-top:12px"><div>rx</div><div class="num">${bytes(rxb)}</div><div>tx</div><div class="num">${bytes(txb)}</div><div>mac</div><div>${esc(mac)}</div></div>
@@ -868,7 +932,8 @@ $('#lanIpSave').onclick = e => busy(e.target, async () => {
   const cmds = [`uci set network.lan.ipaddr=${q(ip)}`, `uci set network.lan.netmask=${q(mask)}`, gw ? `uci set network.lan.gateway=${q(gw)}` : 'uci -q delete network.lan.gateway', 'uci -q delete network.lan.dns'];
   for (const d of dns.split(/\s+/).filter(Boolean)) cmds.push(`uci add_list network.lan.dns=${q(d)}`);
   cmds.push('uci commit network', '(sleep 1; /etc/init.d/network reload) >/dev/null 2>&1 &');
-  if (await runBatch(cmds)) toast('saved · network reloading');
+  const ok = await runBatch(cmds); evDone(ok, 'Saved', 'LAN address');
+  if (ok) toast('saved · network reloading');
 });
 
 // ---------- terminal ----------
@@ -924,8 +989,13 @@ function typeLine(s) { if (!ws || ws.readyState !== 1) { termOpen(); setTimeout(
 
 // ---------- 05 recovery ----------
 const UB = [['printenv','printenv'],['help','help'],['version','version'],['bdinfo','bdinfo'],['sf probe','sf probe 0'],['bootmenu','bootmenu'],['loady','loady'],['loadx','loadx'],['boot','boot'],['reset','reset']];
-$('#ubKeys').innerHTML = UB.map(([l, c]) => `<button class="key sm" data-ub="${esc(c)}">${esc(l)}</button>`).join('');
-$$('[data-ub]').forEach(b => b.onclick = () => typeLine(b.dataset.ub));
+// the G3's U-Boot has no bdinfo, sf or bootmenu worth a key; it loads to 0x82000000 by default
+const UB_G3 = [['printenv','printenv'],['help','help'],['version','version'],['mtd list','mtd list'],['loady','loady'],['loadx','loadx'],['tftp boot','run boot_tftp'],['boot','boot'],['reset','reset']];
+function ubRender() {
+  $('#ubKeys').innerHTML = (isG3 ? UB_G3 : UB).map(([l, c]) => `<button class="key sm" data-ub="${esc(c)}">${esc(l)}</button>`).join('');
+  $$('[data-ub]').forEach(b => b.onclick = () => typeLine(b.dataset.ub));
+}
+ubRender();
 $('#ubSend').onclick = () => { const v = $('#ubCustom').value; if (v) { typeLine(v); $('#ubCustom').value = ''; } };
 $('#ubCustom').onkeydown = e => { if (e.key === 'Enter') $('#ubSend').onclick(); };
 $('#catchReboot').onclick = async () => { if (!confirm('Reboot the ONU and stop it in U-Boot? Fibre traffic stops until you boot it again.')) return; await api('/api/uboot/catch', { reboot: 1 }); toast('rebooting · watching for u-boot'); pollInfo(); };
@@ -938,7 +1008,7 @@ $('#xStart').onclick = () => {
   const f = $('#xFile').files[0]; if (!f) { toast('pick a file', 1); return; }
   if (xRun) return;
   xRun = true; $('#xBar').style.width = '0';
-  const CREDIT = 12 * 1024, CHUNK = 2048;
+  const CREDIT = Math.min(12 * 1024, (info.limits || {}).xfer || 12 * 1024), CHUNK = CREDIT < 8192 ? 1024 : 2048;
   let sent = 0, consumed = 0, t0 = 0, acked = 0, reading = false;
   xws = new WebSocket('ws://' + location.host + '/xws'); xws.binaryType = 'arraybuffer';
   const pump = async () => {
@@ -971,31 +1041,128 @@ $('#pFile').onchange = () => { const f = $('#pFile').files[0]; if (f) $('#pDest'
 $('#pStart').onclick = e => busy(e.target, async () => {
   const f = $('#pFile').files[0], dest = $('#pDest').value.trim();
   if (!f || !dest.startsWith('/')) { toast('pick a file and an absolute destination', 1); return; }
-  pRun = true; const CH = 12 * 1024, t0 = Date.now();
+  pRun = true;
+  try { await pushFile(f, dest, '#p', () => !pRun); toast('pushed to ' + dest); ev('File sent', f.name); }
+  catch (x) { toast('push failed · ' + x.message, 1); ev('Failed', f.name, 'x'); $('#pState').textContent = 'failed'; }
+  pRun = false;
+});
+// copies a file to the ONU in pieces; a lost or damaged piece is sent again. ui = id prefix of the bar and text
+async function pushFile(f, dest, ui, stopped) {
+  const CH = (info.limits || {}).push || 12 * 1024, t0 = Date.now();
   for (let off = 0; off < f.size || off === 0; off += CH) {
-    if (!pRun) { toast('aborted', 1); return; }
+    if (stopped()) throw new Error('aborted');
     const body = await f.slice(off, Math.min(f.size, off + CH)).arrayBuffer();
     let r;
-    for (let tries = 0; tries < 3; tries++) {
-      try { r = await (await fetch(`/api/push?path=${encodeURIComponent(dest)}&mode=${off ? 'app' : 'new'}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body })).json(); }
+    for (let tries = 0; tries < 8 && !stopped(); tries++) {
+      try { r = await (await fetch(`/api/push?path=${encodeURIComponent(dest)}&mode=${off ? 'app' : 'new'}&at=${off}&total=${f.size}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body })).json(); }
       catch (err) { r = { ok: false, err: err.message }; }
       if (r.ok && r.size === off + body.byteLength) break;
-      if (r.ok) { r = { ok: false, err: `size mismatch (${r.size} != ${off + body.byteLength})` }; break; }
-      await sleep(1000);
+      if (r.ok) r = { ok: false, err: `size mismatch (${r.size} != ${off + body.byteLength})` };
+      await sleep(1000 + 1000 * tries);
     }
-    if (!r.ok) { toast('push failed · ' + r.err, 1); $('#pState').textContent = 'failed'; pRun = false; return; }
+    if (stopped()) throw new Error('aborted');
+    if (!r.ok) throw new Error(r.err);
     const done = Math.min(f.size, off + CH), rate = done / ((Date.now() - t0) / 1000);
-    $('#pBar').style.width = (100 * done / Math.max(1, f.size)) + '%';
-    $('#pState').textContent = `${bytes(done)} / ${bytes(f.size)} · ${bytes(rate)}/s · eta ${dur((f.size - done) / Math.max(rate, 1))}`;
+    $(ui + 'Bar').style.width = (100 * done / Math.max(1, f.size)) + '%';
+    $(ui + 'State').textContent = `${bytes(done)} / ${bytes(f.size)} · ${bytes(rate)}/s · eta ${dur((f.size - done) / Math.max(rate, 1))}`;
     if (f.size === 0) break;
   }
-  pRun = false; toast('pushed to ' + dest);
-});
+}
 $('#pCancel').onclick = () => { pRun = false; };
+
+// sysupgrade
+const UP_IMG = '/tmp/owr-fw.bin';
+let upRun = false, upStop = false, upFlash = false;
+const crc32 = u8 => { let c = -1; for (let i = 0; i < u8.length; i++) { c ^= u8[i]; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (0xEDB88320 & -(c & 1)); } return ~c >>> 0; };
+const le32 = v => [0, 8, 16, 24].map(s => (v >>> s & 255).toString(16).padStart(2, '0')).join('');
+// OpenWrt images end with "FWx0" blocks, one of them JSON that lists the boards
+function imageInfo(u8) {
+  let end = u8.length;
+  for (let i = 0; i < 4 && end > 16; i++) {
+    const t = u8.subarray(end - 16, end);
+    if (String.fromCharCode(...t.subarray(0, 4)) !== 'FWx0') return null;
+    const size = (t[12] << 24 | t[13] << 16 | t[14] << 8 | t[15]) >>> 0;
+    if (size < 16 || size > end) return null;
+    if (t[8] === 1) { try { const j = new TextDecoder().decode(u8.subarray(end - size, end - 16)); return JSON.parse(j.slice(j.indexOf('{'))); } catch (x) { return null; } }
+    end -= size;
+  }
+  return null;
+}
+const upSay = t => { $('#uState').textContent = t; };
+window.addEventListener('beforeunload', e => { if (upRun && !upFlash) e.preventDefault(); });
+$('#uCancel').onclick = () => { upStop = true; upSay('stopping…'); };
+$('#uBackup').onclick = () => $('#gBackup').click();
+async function upNeed(cmd, what, timeout) {
+  const r = await sh(cmd, { timeout: timeout || 60 });
+  if (!okr(r)) throw new Error(what + ' · ' + String(r.err || r.out || 'failed').trim().split('\n').slice(-3).join(' '));
+  return r.out || '';
+}
+async function upFollow() {  // the remote runs the upgrade by itself, this only watches
+  const names = { starting: 'starting sysupgrade', writing: 'writing flash · do not cut the power', restarting: 'restarting the onu', booting: 'new system is booting' };
+  for (let miss = 0; miss < 60;) {
+    await sleep(2000);
+    const s = await api('/api/sysupgrade');
+    if (!s.phase) { miss++; continue; }
+    miss = 0;
+    const l = $('#uLog'); l.style.display = 'block'; l.textContent = s.log; l.scrollTop = l.scrollHeight;
+    if (s.active) { upSay(`${names[s.phase] || s.phase} · ${dur(s.seconds)}`); continue; }
+    if (s.phase === 'failed') throw new Error(s.err);
+    return;
+  }
+  throw new Error('lost contact with the remote, look at the terminal');
+}
+$('#uStart').onclick = e => busy(e.target, async () => {
+  const f = $('#uFile').files[0], url = $('#uUrl').value.trim(), keep = $('#uKeep').checked, board = (info.console || {}).onu;
+  if (!f && !url) { toast('pick an image', 1); return; }
+  if (f && url) { toast('use either a file or a url', 1); return; }
+  if (!board) { toast('the onu is not logged in yet, open the status page first', 1); return; }
+  if (url && !/^https?:\/\/[^\s'"\\]+$/.test(url)) { toast('not a http(s) url', 1); return; }
+  let u8, name = url;
+  if (f) {
+    u8 = new Uint8Array(await f.arrayBuffer());
+    const m = imageInfo(u8);
+    if (!m) { toast('not a sysupgrade image: it has no OpenWrt metadata', 1); return; }
+    const boards = [...(m.supported_devices || []), ...(m.new_supported_devices || [])].map(b => b.split(' ')[0]);
+    if (!boards.includes(board)) { toast(`wrong image: made for ${boards.join(', ')}, this onu is ${board}`, 1); return; }
+    const v = m.version || {}; name = `${v.dist || 'OpenWrt'} ${v.version || ''} ${v.revision || ''}`.trim() + ` (${bytes(f.size)})`;
+  }
+  if (!confirm(`Upgrade ${board} to ${name}?\n\n${keep ? 'Settings are kept.' : 'ALL SETTINGS OF THE ONU ARE ERASED, including its root password.'}\nIt runs to the end without asking again. The internet connection is down while the ONU restarts.`)) return;
+  upRun = true; upStop = upFlash = false; $('#uCancel').disabled = false; $('#uBar').style.width = 0; $('#uLog').style.display = 'none';
+  try {
+    upSay('preparing');
+    await upNeed(`rm -f ${UP_IMG}; echo 3 > /proc/sys/vm/drop_caches`, 'prepare');
+    if (f) {
+      const si = pj(await upNeed('ubus call system info', 'memory check')) || {}, tmp = ((si.tmp || {}).avail || 0) * 1024;
+      if (tmp && tmp < f.size + 1048576) throw new Error(`not enough room in /tmp: ${bytes(tmp)} free`);
+      await pushFile(f, UP_IMG, '#u', () => upStop);
+      upSay('comparing checksums'); ev('Checking', 'the copy', '*');
+      const want = le32(crc32(u8)) + le32(u8.length), got = (await upNeed(`sh /tmp/owr.sh crc ${UP_IMG}`, 'checksum', 120)).trim();
+      if (got !== want) throw new Error('checksum differs, the copy is damaged: try again');
+    } else {
+      upSay('the onu is downloading'); ev('Downloading', 'ONU image', '*');
+      await upNeed(`wget -O ${UP_IMG} '${url}' 2>&1`, 'download', 600);
+    }
+    if (upStop) throw new Error('aborted');
+    upSay('checking the image'); ev('Checking', 'ONU image', '*');
+    await upNeed(`sysupgrade -T ${UP_IMG} 2>&1`, 'the onu refuses this image', 120);
+    if (upStop) throw new Error('aborted');
+    $('#uCancel').disabled = true; upFlash = true;
+    const r = await api('/api/sysupgrade', { keep: keep ? 1 : 0 });
+    if (!r.ok) { upFlash = false; throw new Error(r.err); }
+    await upFollow();
+    upSay('done · the onu is running the new system'); toast('onu upgraded');
+  } catch (x) {
+    upSay('failed · ' + x.message); toast('upgrade failed · ' + x.message, 1);
+    if (!upFlash) ev('Failed', 'ONU upgrade', 'x');
+    if (!upFlash) await sh(`rm -f ${UP_IMG}`);
+  }
+  upRun = false; $('#uCancel').disabled = true;
+});
 function pull(path) { const a = document.createElement('a'); a.href = '/api/pull?path=' + encodeURIComponent(path); a.click(); toast('downloading ' + path + ' (slow)'); }
 $('#gStart').onclick = () => pull($('#gPath').value.trim());
 $$('[data-pull]').forEach(b => b.onclick = () => pull(b.dataset.pull));
 $('#gBackup').onclick = e => busy(e.target, async () => {
+  ev('Backup', 'ONU settings', '*');
   const r = await sh('sysupgrade -b /tmp/backup-onu.tar.gz 2>&1', { timeout: 60 });
   if (!okr(r)) { toast('backup failed · ' + (r.err || r.out), 1); return; }
   pull('/tmp/backup-onu.tar.gz');
@@ -1040,7 +1207,7 @@ async function uciLoad() {
   $$('#uciRows [data-k]').forEach(td => td.onclick = () => { $('#uciKey').value = td.dataset.k; $('#uciVal').value = o[td.dataset.k] || ''; });
 }
 const uciKeyOk = k => /^[\w@\[\]\-.]+$/.test(k);
-async function uciDo(cmd) { const r = await sh(cmd + ' 2>&1'); toast(okr(r) ? 'ok' : 'failed · ' + (r.err || r.out), !okr(r)); uciLoad(); }
+async function uciDo(cmd) { const r = await sh(cmd + ' 2>&1'); evDone(okr(r), 'UCI ' + cmd.split(' ')[1], cmd.split(' ')[2].split('=')[0]); toast(okr(r) ? 'ok' : 'failed · ' + (r.err || r.out), !okr(r)); uciLoad(); }
 $('#uciLoad').onclick = e => busy(e.target, uciLoad);
 $('#uciSet').onclick = () => { const k = $('#uciKey').value.trim(); if (uciKeyOk(k)) uciDo(`uci set ${k}=${q($('#uciVal').value)}`); };
 $('#uciAdd').onclick = () => { const k = $('#uciKey').value.trim(); if (uciKeyOk(k)) uciDo(`uci add_list ${k}=${q($('#uciVal').value)}`); };
@@ -1048,7 +1215,7 @@ $('#uciDel').onclick = () => { const k = $('#uciKey').value.trim(); if (uciKeyOk
 $('#uciCommit').onclick = () => { const c = $('#uciCfg').value.trim(); if (/^[\w-]+$/.test(c)) uciDo('uci commit ' + c); };
 $('#uciRevert').onclick = () => { const c = $('#uciCfg').value.trim(); if (/^[\w-]+$/.test(c)) uciDo('uci revert ' + c); };
 $('#onuRelogin').onclick = async () => { await api('/api/relogin', {}); toast('will log in again on the next command'); };
-$('#onuReboot').onclick = async () => { if (!confirm('Reboot the ONU? Fibre traffic stops for about 2 minutes.')) return; sh('reboot', { timeout: 5 }); toast('reboot sent'); };
+$('#onuReboot').onclick = async () => { if (!confirm('Reboot the ONU? Fibre traffic stops for about 2 minutes.')) return; ev('Rebooting', 'the ONU', '*'); sh('reboot', { timeout: 5 }); toast('reboot sent'); };
 
 // ---------- 09 setup ----------
 $('#linkTest').onclick = e => busy(e.target, async () => {
@@ -1056,7 +1223,7 @@ $('#linkTest').onclick = e => busy(e.target, async () => {
   const o = $('#linkOut'); o.style.display = 'block';
   if (!r.ok) { o.textContent = 'error: ' + r.err; return; }
   const verdict = !r.driven ? 'NO SIGNAL: rx line is not driven (unplugged / onu off / tx-rx swapped)'
-    : r.bytes ? `OK: ${r.bytes} bytes came back` : r.poked ? 'line driven but no answer to Enter: tx/rx swapped or onu still booting?' : 'line driven (maintenance mode: Enter not sent)';
+    : r.bytes ? `OK: ${r.bytes} bytes came back` : r.poked ? (info.board === 'esp8266' ? '' : 'line driven but ') + 'no answer to Enter: tx/rx swapped or onu still booting?' : 'line driven (maintenance mode: Enter not sent)';
   o.textContent = verdict + (r.sample ? '\n\n' + r.sample.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '') : '');
   pollInfo();
 });
@@ -1076,27 +1243,37 @@ $('#setImport').onchange = async e => {
   let o; try { o = JSON.parse(await f.text()); } catch (x) { toast('not a settings file', 1); return; }
   if (!confirm('Import settings from ' + f.name + '? The remote restarts if Wi-Fi or UART settings change.')) return;
   const d = { flags: '1' };
-  for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin','btnPin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
-  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap','actLed']) if (o[k]) d[k] = '1';
+  for (const k of ['ssid','wifiPass','hostname','adminUser','adminPass','apPass','onuUser','onuPass','baud','rxPin','txPin','btnPin','oled','sdaPin','sclPin','oledBright','oledNight','nightFrom','nightTo','oledSecs','oledPages','tzMin']) if (o[k] !== undefined && o[k] !== '') d[k] = o[k];
+  for (const k of ['lowTxPower','quietKernel','luciCache','autoSwap','actLed','oledFlip','clock12']) if (o[k]) d[k] = '1';
   if (!o.adminPass) d.adminPassClear = '1';
   if (!o.onuPass) d.onuPassClear = '1';
   const r = await api('/api/settings', d);
   toast(r.ok ? (r.reboot ? 'imported · restarting' : 'imported') : 'import failed · ' + r.err, !r.ok);
   e.target.value = '';
 };
+const OLED_PAGES = ['fibre','optical','trend','ports','system','network','clock'];
+const hhmm = m => String(m / 60 | 0).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+const minutes = s => { const [h, m] = (s || '').split(':'); return m === undefined ? '' : h * 60 + +m; };
+$('#oNext').onclick = e => busy(e.target, () => api('/api/oled/next', {}));
 function fillSetup() {
   const c = info.cfg; if (!c) return;
   $('#sSsid').value = c.ssid; $('#sHost').value = c.hostname; $('#sAU').value = c.adminUser; $('#sOU').value = c.onuUser;
   $('#sBaud').value = c.baud; $('#sRx').value = c.rxPin; $('#sTx').value = c.txPin;
   $('#sSwap').checked = c.autoSwap;
   $('#sBtn').value = c.btnPin >= 0 ? c.btnPin : ''; $('#sLed').checked = c.actLed;
+  const od = info.oled || {};
+  $('#sOled').value = c.oled; $('#sSda').value = c.sdaPin; $('#sScl').value = c.sclPin; $('#sOflip').checked = c.oledFlip; $('#sC12').checked = c.clock12;
+  $('#sObri').value = c.oledBright; $('#sOnig').value = c.oledNight; $('#sOsec').value = c.oledSecs;
+  $('#sOnf').value = hhmm(c.nightFrom); $('#sOnt').value = hhmm(c.nightTo);
+  $('#oPages').innerHTML = OLED_PAGES.map((n, i) => `<label class="chk"><input type="checkbox" data-opage="${i}" ${c.oledPages >> i & 1 ? 'checked' : ''}>${n}</label>`).join('');
+  $('#oledState').textContent = od.chip ? od.chip + ' · 0x' + od.addr.toString(16) + (od.time ? ' · ' + od.time : ' · clock not set') : od.status || '?';
   $('#sLowTx').checked = c.lowTxPower; $('#sQuiet').checked = c.quietKernel; $('#sCache').checked = c.luciCache;
   $('#wpHint').textContent = c.ssid ? '· empty = keep' : '';
   $('#logoutRow').hidden = !c.adminPassSet;
   $('#apHint').innerHTML = c.adminPassSet ? '· set, empty = keep' : '<span class="bad">· not set: anyone on your lan gets a root shell</span>';
   $('#opHint').textContent = c.onuPassSet ? '· set, empty = keep' : '';
   const w = info.wifi;
-  kv('#espInfo', [['firmware', info.fw], ['uptime', dur(info.uptime)], ['free heap', bytes(info.heap)], ['mac', w.mac],
+  kv('#espInfo', [['firmware', info.fw + ' · ' + info.board], ['uptime', dur(info.uptime)], ['last restart', info.reset || '-'], ['free heap', bytes(info.heap)], ['mac', w.mac],
     ['wi-fi', w.sta ? w.ip + ' · ' + w.rssi + ' dBm' : 'not connected'], ['setup ap', w.ap ? w.apName + ' · ' + w.apIp : 'off'], ['address', w.host + '.local']]);
 }
 $('#scanBtn').onclick = async () => {
@@ -1116,10 +1293,13 @@ $('#scanBtn').onclick = async () => {
 };
 $('#saveBtn').onclick = e => busy(e.target, async () => {
   const fd = new FormData($('#setupForm')); fd.append('flags', '1');
+  const mask = $$('[data-opage]').reduce((a, b) => a | (b.checked ? 1 << b.dataset.opage : 0), 0);
+  if (!mask) { toast('pick at least one display page', 1); return; }
+  fd.append('oledPages', mask); fd.append('nightFrom', minutes($('#sOnf').value)); fd.append('nightTo', minutes($('#sOnt').value));
   const r = await api('/api/settings', Object.fromEntries(fd));
   if (r.ok) {
     $('#saveState').textContent = r.reboot ? 'saved · restarting, then open http://' + ($('#sHost').value || 'openwrt-remote') + '.local/' : 'saved';
-    if (!r.reboot) { await pollInfo(); fillSetup(); }
+    if (!r.reboot) { await sleep(700); await pollInfo(); fillSetup(); }
   } else $('#saveState').textContent = 'error · ' + r.err;
 });
 $('#espReboot').onclick = async () => { if (confirm('Restart this remote?')) { await api('/api/reboot', {}); toast('restarting…'); } };

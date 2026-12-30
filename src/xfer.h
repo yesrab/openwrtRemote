@@ -7,4 +7,5 @@
 namespace Xfer {
 void begin(AsyncWebServer& server);
 bool active();
+size_t credit();  // bytes the browser may send ahead of "consumed"
 }

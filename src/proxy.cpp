@@ -2,13 +2,22 @@
 #include "console.h"
 #include "settings.h"
 #include "util.h"
-#include <LittleFS.h>
+#include "compat.h"
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 
+#ifdef ESP8266
+static const size_t MAX_BODY = 4 * 1024;
+static const size_t MEM_BODY = 6 * 1024;        // bigger responses are streamed to flash
+static const size_t MEM_HEADROOM = 8 * 1024;
+static const size_t MAX_PENDING = 8 * 1024;
+#else
 static const size_t MAX_BODY = 24 * 1024;
+static const size_t MEM_BODY = 60 * 1024;
+static const size_t MEM_HEADROOM = 24 * 1024;
+static const size_t MAX_PENDING = 96 * 1024;
+#endif
 static const int TMP_SLOTS = 12;
 static int tmpSlot = 0;
 static uint32_t hits = 0, misses = 0, fetched = 0, errors = 0;
@@ -20,13 +29,15 @@ struct PackEnt {
 };
 static std::map<String, PackEnt> packIdx;  // "/luci-static/..." -> slice of /c/pack
 static uint32_t packBytes = 0;
-static std::mutex packMx;
+static Mutex packMx;
 static String luciVer;                     // ?v= of LuCI's asset URLs; a change clears the cache
 static volatile bool warming = false;
 static volatile uint32_t warmFiles = 0;
 static String warmErr;
+#ifndef ESP8266
 static uint32_t warmLast = 0, idleSince = 0;
 static int warmFails = 0;
+#endif
 
 static String ctypeFor(const String& path) {
   String p = path;
@@ -35,6 +46,7 @@ static String ctypeFor(const String& path) {
   if (p.endsWith(".css")) return "text/css";
   if (p.endsWith(".svg")) return "image/svg+xml";
   if (p.endsWith(".png")) return "image/png";
+  if (p.endsWith(".webp")) return "image/webp";
   if (p.endsWith(".gif")) return "image/gif";
   if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
   if (p.endsWith(".ico")) return "image/x-icon";
@@ -54,19 +66,12 @@ static String fileCachePath(const String& url) {
 
 // per-file cache entries only (pack, index and version stay)
 static void clearFiles() {
-  File d = LittleFS.open("/c");
-  if (!d) return;
-  std::vector<String> names;
-  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-    String n = f.name();
-    if (n.length() == 8) names.push_back(String("/c/") + n);
-  }
-  d.close();
-  for (auto& n : names) LittleFS.remove(n);
+  for (auto& n : listFiles("/c"))
+    if (n.length() == 8 && n != "pack.idx") LittleFS.remove(String("/c/") + n);
 }
 
 static void loadPack() {
-  std::lock_guard<std::mutex> lk(packMx);
+  Lock lk(packMx);
   packIdx.clear();
   packBytes = 0;
   if (!LittleFS.exists("/c/pack")) return;
@@ -83,6 +88,7 @@ static void loadPack() {
   f.close();
 }
 
+#ifndef ESP8266  // no preload there: a batch and the 88-file index don't fit in its RAM
 // one batch of the preload: ~20 KB of gzip, kept in RAM, written to flash after the job
 struct WarmBatch {
   int mode = 0;
@@ -179,11 +185,11 @@ static void warmFail(const String& why) {
     LittleFS.remove("/c/pack.p");
     Console::flashEnd();
   }
-  Serial.printf("[luci] preload failed: %s\n", why.c_str());
+  Dbg.printf("[luci] preload failed: %s\n", why.c_str());
 }
 
 static bool submitBatch(String* why) {
-  if (ESP.getMaxAllocHeap() < 32 * 1024) {  // each file is its own buffer: the largest is ~21 KB
+  if (maxAllocHeap() < 32 * 1024) {  // each file is its own buffer: the largest is ~21 KB
     if (why) *why = "not enough free RAM right now";
     return false;
   }
@@ -281,7 +287,7 @@ static void warmLoop() {
   }
   if (ok && W.last) {
     {
-      std::lock_guard<std::mutex> lk(packMx);
+      Lock lk(packMx);
       packIdx.clear();
       LittleFS.remove("/c/pack");
       LittleFS.rename("/c/pack.p", "/c/pack");
@@ -296,7 +302,7 @@ static void warmLoop() {
     warmLast = millis();
     warmErr = "";
     warmFails = 0;
-    Serial.printf("[luci] preloaded %u files, %lu bytes\n", (unsigned)W.ents.size(), (unsigned long)packBytes);
+    Dbg.printf("[luci] preloaded %u files, %lu bytes\n", (unsigned)W.ents.size(), (unsigned long)packBytes);
     W.ents.clear();
     return;
   }
@@ -308,6 +314,7 @@ static void warmLoop() {
   W.needSubmit = true;
   W.lastSubmit = 0;
 }
+#endif
 
 struct ProxyState {
   std::string raw;   // complete HTTP request
@@ -418,18 +425,18 @@ struct ProxyState {
       b64 = B64Decoder();
       hex = HexDecoder();
       // small enough: keep it in RAM. Writing flash while the UART streams drops bytes.
-      if (bodyExpect <= 60 * 1024 && ESP.getMaxAllocHeap() > bodyExpect + 24 * 1024) {
+      if (bodyExpect <= MEM_BODY && maxAllocHeap() > bodyExpect + MEM_HEADROOM) {
         mem = std::make_shared<std::string>();
         mem->reserve(bodyExpect);
         fileOk = true;
         return;
       }
-      // too big for RAM: stream to flash (a flash erase can still drop bytes; the fetch is retried)
+      // too big for RAM: stream to flash (on the ESP32 a flash erase can still drop bytes; the fetch is retried)
       bodyPath = String("/t/") + tmpSlot;
       tmpSlot = (tmpSlot + 1) % TMP_SLOTS;
       partPath = bodyPath + ".p";
       LittleFS.remove(partPath);
-      if (bodyExpect + 24 * 1024 > LittleFS.totalBytes() - LittleFS.usedBytes()) {
+      if (bodyExpect + 24 * 1024 > fsTotal() - fsUsed()) {
         errMsg = "too large for the ESP's flash (" + String((unsigned long)bodyExpect) + " bytes compressed)";
         fileOk = false;
         return;
@@ -487,7 +494,7 @@ static std::vector<PendingWrite> pendingWrites;
 static size_t pendingBytes = 0;
 
 static void queueCacheWrite(const String& path, std::shared_ptr<std::string> data) {
-  if (pendingBytes + data->size() > 96 * 1024 || pendingWrites.size() >= 16) return;  // skip, fetched again later
+  if (pendingBytes + data->size() > MAX_PENDING || pendingWrites.size() >= 16) return;  // skip, fetched again later
   pendingWrites.push_back({path, data});
   pendingBytes += data->size();
 }
@@ -537,7 +544,7 @@ static void deliver(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr req
              errorPage("No answer from uhttpd", "Nothing came back from 127.0.0.1:80 on the ONU. Is uhttpd running?"));
     return;
   }
-  String ctype = "application/octet-stream";
+  String ctype = ctypeFor(st->url);  // static files read without uhttpd carry no type
   String location;
   std::vector<std::pair<String, String>> extra;
   size_t pos = h.find("\r\n");
@@ -582,6 +589,14 @@ static void deliver(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr req
       resp = memResponse(rq.get(), ctype.c_str(), st->mem);
       if (st->cacheable && code == 200) queueCacheWrite(st->cachePath, st->mem);
     } else {
+#ifdef ESP8266
+      // already in flash: make it the cache entry (no job is receiving while loop() is here)
+      if (st->cacheable && code == 200) {
+        if (fsTotal() - fsUsed() < 120 * 1024) clearFiles();
+        LittleFS.remove(st->cachePath);
+        if (LittleFS.rename(st->bodyPath, st->cachePath)) st->bodyPath = st->cachePath;
+      }
+#endif
       resp = rq->beginResponse(LittleFS, st->bodyPath, ctype.c_str());
     }
     resp->setCode(code);
@@ -622,14 +637,16 @@ static void submitFetch(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr
   auto* j = new Job();
   j->usesHelper = true;
   j->timeoutMs = 180000;
-  String hex = hexEncode((const uint8_t*)st->raw.data(), st->raw.size());
-  j->pre.push_back("mkdir -p /tmp/owr; rm -f /tmp/owr/q");
-  for (size_t i = 0; i < hex.length(); i += 360) {
-    j->pre.push_back("echo -n " + hex.substring(i, i + 360) + ">>/tmp/owr/q");
-  }
+  j->prep = [st](Job* job) {
+    job->pre.clear();
+    job->pre.push_back("mkdir -p /tmp/owr; rm -f /tmp/owr/q");
+    for (size_t i = 0; i < st->raw.size(); i += 180)
+      job->pre.push_back("echo -n " + hexEncode((const uint8_t*)st->raw.data() + i, std::min<size_t>(180, st->raw.size() - i)) +
+                         ">>/tmp/owr/q");
+  };
   j->cmd = "sh /tmp/owr.sh req";
   if (st->pull) {
-    j->pre.clear();
+    j->prep = nullptr;
     j->timeoutMs = 600000;
     j->cmd = "sh /tmp/owr.sh get " + shellQuote(st->url);
   }
@@ -650,7 +667,7 @@ static void submitFetch(std::shared_ptr<ProxyState> st, AsyncWebServerRequestPtr
 
 static void cacheLoop() {
   if (pendingWrites.empty() || !Console::flashTry()) return;
-  if (LittleFS.totalBytes() - LittleFS.usedBytes() < 120 * 1024) clearFiles();
+  if (fsTotal() - fsUsed() < 120 * 1024) clearFiles();
   for (auto& w : pendingWrites) writeFile(w.path, *w.data);
   pendingWrites.clear();
   pendingBytes = 0;
@@ -674,13 +691,7 @@ void begin() {
   }
   loadPack();
   // stale temp files from before the reboot
-  File d = LittleFS.open("/t");
-  if (d) {
-    std::vector<String> names;
-    for (File f = d.openNextFile(); f; f = d.openNextFile()) names.push_back(String("/t/") + f.name());
-    d.close();
-    for (auto& n : names) LittleFS.remove(n);
-  }
+  for (auto& n : listFiles("/t")) LittleFS.remove(String("/t/") + n);
 }
 
 bool isProxyPath(const String& url) {
@@ -735,7 +746,7 @@ void handle(AsyncWebServerRequest* rq) {
     PackEnt e{0, 0};
     bool inPack = false;
     {
-      std::lock_guard<std::mutex> lk(packMx);
+      Lock lk(packMx);
       auto it = packIdx.find(url);
       if (it != packIdx.end()) {
         e = it->second;
@@ -771,6 +782,13 @@ void handle(AsyncWebServerRequest* rq) {
     }
     misses++;
   }
+
+#ifdef ESP8266
+  if (maxAllocHeap() < 7 * 1024) {
+    rq->send(503, "text/plain", "OpenWrt Remote: out of memory, too many requests at once");
+    return;
+  }
+#endif
 
   // body
   std::string body;
@@ -840,21 +858,21 @@ void pull(AsyncWebServerRequest* rq, const String& path) {
 
 void clearCache() {
   {
-    std::lock_guard<std::mutex> lk(packMx);
+    Lock lk(packMx);
     packIdx.clear();
     packBytes = 0;
   }
-  File d = LittleFS.open("/c");
-  if (!d) return;
-  std::vector<String> names;
-  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-    String n = f.name();
-    if (n != "k2" && n != "ver" && n != "pack.p") names.push_back(String("/c/") + n);
-  }
-  d.close();
-  for (auto& n : names) LittleFS.remove(n);
+  for (auto& n : listFiles("/c"))
+    if (n != "k2" && n != "ver" && n != "pack.p") LittleFS.remove(String("/c/") + n);
 }
 
+#ifdef ESP8266
+bool preload(String* why) {
+  if (why) *why = "not available on the ESP8266: files are cached as they are used";
+  return false;
+}
+void loop() { cacheLoop(); }
+#else
 bool preload(String* why) { return startWarm(true, why); }
 
 // called from loop(): preload LuCI's files once the console has been idle for a while
@@ -876,6 +894,7 @@ void loop() {
     startWarm(false, nullptr);
   }
 }
+#endif
 
 String statsJson() {
   String s = "{\"hits\":";
@@ -887,9 +906,9 @@ String statsJson() {
   s += ",\"errors\":";
   s += errors;
   s += ",\"fsUsed\":";
-  s += LittleFS.usedBytes();
+  s += fsUsed();
   s += ",\"fsTotal\":";
-  s += LittleFS.totalBytes();
+  s += fsTotal();
   s += ",\"cache\":";
   s += cfg.luciCache ? "true" : "false";
   s += ",\"packFiles\":";

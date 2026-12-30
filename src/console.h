@@ -12,7 +12,12 @@ struct Job {
   bool background = false;         // polling job: refused while someone is typing in the terminal
   bool urgent = false;             // goes to the front of the queue (page loads before polls)
   bool usesHelper = false;         // command needs /tmp/owr.sh (retried once after re-deploying it)
+#ifdef ESP8266
+  size_t maxOut = 7 * 1024;
+#else
   size_t maxOut = 24 * 1024;
+#endif
+  std::function<void(Job*)> prep;           // fills `pre` right before the job runs (saves RAM while queued)
   std::function<void(const String&)> sink;  // per-line output (runs on console task); else -> out
   std::function<void()> onRetry;            // reset sink state before a retry
   std::function<void(Job*)> done;           // runs on loop() task
@@ -37,6 +42,10 @@ void termInput(const uint8_t* data, size_t len);
 void setTermOutput(std::function<void(const uint8_t*, size_t)> out, std::function<size_t()> clients);
 
 String statusJson();
+const char* stateName();  // "ready", "booting", "no response"...
+const char* linkName();   // "alive", "silent", "unplugged"...
+const char* boardName();  // OpenWrt board name, "" until the first login
+uint32_t gaspTime();      // millis() of the last "power is failing" message, 0 = none
 
 // maintenance / recovery: no automatic logins, no polling, the console is all yours
 void setRawMode(bool on);
@@ -56,6 +65,7 @@ void forceRelogin();
 // millis() of the last UART traffic or job activity (activity LED)
 uint32_t activityAt();
 bool jobRunning();
+bool termUsed(uint32_t ms);  // someone typed in the web terminal within the last ms
 // logged in, nothing queued or running, not booting, not in maintenance
 bool idle();
 // flash writes (erase) stall the CPU long enough to drop UART bytes: never write flash while a job
