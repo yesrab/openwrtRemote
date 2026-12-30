@@ -1,7 +1,8 @@
 #include "web.h"
 #include "xfer.h"
-#include <freertos/stream_buffer.h>
+#include "compat.h"
 #include "console.h"
+#include "oled.h"
 #include "settings.h"
 
 // browser -> ESP text messages (newline separated fields):
@@ -14,7 +15,11 @@
 //   "d <0|1> <text>"                finished
 
 static const uint8_t SOH = 0x01, STX = 0x02, EOT = 0x04, ACK = 0x06, NAK = 0x15, CAN = 0x18, CPMEOF = 0x1A;
+#ifdef ESP8266
+static const size_t SB_SIZE = 6 * 1024;  // allocated per transfer
+#else
 static const size_t SB_SIZE = 20 * 1024;
+#endif
 
 static AsyncWebSocket xws("/xws");
 static StreamBufferHandle_t sb;
@@ -199,6 +204,7 @@ static void doTransfer(HardwareSerial& U, Job* job) {
     sent += n;
     if (millis() - lastNote > 300 || sent == total) {
       lastNote = millis();
+      Oled::web("XMODEM", fname, '*', (int)(100.0f * sent / total));
       say("p " + String(sent) + " " + String((unsigned long)consumed) + " " + String((unsigned long)total));
     }
   }
@@ -255,12 +261,22 @@ static void onEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType 
       consumed = 0;
       cancelReq = false;
       overflow = false;
+      if (!sb) sb = xStreamBufferCreate(SB_SIZE, 1);
+      if (!sb) {
+        client->text("d 0 not enough free memory, try again");
+        return;
+      }
       xStreamBufferReset(sb);
 
       Job* j = new Job();
       j->raw = [j](HardwareSerial& U) { doTransfer(U, j); };
       j->done = [](Job* job) {
         running = false;
+#ifdef ESP8266
+        vStreamBufferDelete(sb);  // 6 KB matter here
+        sb = nullptr;
+#endif
+        Oled::web(job->err.length() ? "Failed" : "Sent", fname, job->err.length() ? 'x' : 'v');
         say(job->err.length() ? "d 0 " + job->err : "d 1 transfer complete");
       };
       String why;
@@ -284,12 +300,15 @@ static void onEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType 
 namespace Xfer {
 
 void begin(AsyncWebServer& server) {
+#ifndef ESP8266
   sb = xStreamBufferCreate(SB_SIZE, 1);
+#endif
   xws.onEvent(onEvent);
   xws.setFilter([](AsyncWebServerRequest* r) { return Web::authed(r); });
   server.addHandler(&xws);
 }
 
 bool active() { return running; }
+size_t credit() { return SB_SIZE * 2 / 3; }
 
 }  // namespace Xfer

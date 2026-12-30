@@ -1,9 +1,16 @@
 #include "wifi_mgr.h"
+#include "oled.h"
 #include "settings.h"
 #include "util.h"
 #include <DNSServer.h>
+#include "compat.h"
+#ifdef ESP8266
+#include <ESP8266WiFi.h>
+#include <ESP8266mDNS.h>
+#else
 #include <ESPmDNS.h>
 #include <WiFi.h>
+#endif
 
 static DNSServer dns;
 static bool apOn = false;
@@ -14,7 +21,12 @@ static uint32_t disconnectedSince = 0;
 static String apSsid;
 
 static void applyTxPower() {
+#ifdef ESP8266
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);  // modem sleep makes the web UI sluggish
+  if (cfg.lowTxPower) WiFi.setOutputPower(8.5);
+#else
   if (cfg.lowTxPower) WiFi.setTxPower(WIFI_POWER_8_5dBm);
+#endif
 }
 
 static void startAP() {
@@ -26,7 +38,7 @@ static void startAP() {
   dns.setErrorReplyCode(DNSReplyCode::NoError);
   dns.start(53, "*", WiFi.softAPIP());
   apOn = true;
-  Serial.printf("[wifi] setup AP '%s' (pass '%s') at %s\n", apSsid.c_str(), cfg.apPass.c_str(),
+  Dbg.printf("[wifi] setup AP '%s' (pass '%s') at %s\n", apSsid.c_str(), cfg.apPass.c_str(),
                 WiFi.softAPIP().toString().c_str());
 }
 
@@ -36,7 +48,7 @@ static void stopAP() {
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   apOn = false;
-  Serial.println("[wifi] setup AP off");
+  Dbg.println("[wifi] setup AP off");
 }
 
 static void startMdns() {
@@ -59,7 +71,11 @@ void begin() {
 
   WiFi.persistent(false);
   WiFi.setAutoReconnect(true);
+#ifdef ESP8266
+  WiFi.hostname(cfg.hostname);
+#else
   WiFi.setHostname(cfg.hostname.c_str());
+#endif
 
   if (!cfg.ssid.length()) {
     startAP();
@@ -68,33 +84,39 @@ void begin() {
   WiFi.mode(WIFI_STA);
   applyTxPower();
   WiFi.begin(cfg.ssid.c_str(), cfg.wifiPass.c_str());
-  Serial.printf("[wifi] connecting to '%s'", cfg.ssid.c_str());
+  Dbg.printf("[wifi] connecting to '%s'", cfg.ssid.c_str());
   uint32_t t = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t < 20000) {
-    delay(250);
-    Serial.print('.');
+    for (int i = 0; i < 50; i++) {  // 250 ms, the boot animation runs meanwhile
+      Oled::loop();
+      delay(5);
+    }
+    Dbg.print('.');
   }
-  Serial.println();
+  Dbg.println();
   lastAttempt = millis();
   if (WiFi.status() == WL_CONNECTED) {
     connectedSince = millis();
-    Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
+    Dbg.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
     startMdns();
   } else {
-    Serial.println("[wifi] could not connect, starting setup AP");
+    Dbg.println("[wifi] could not connect, starting setup AP");
     startAP();
   }
 }
 
 void loop() {
   if (apOn) dns.processNextRequest();
+#ifdef ESP8266
+  if (mdnsOn) MDNS.update();
+#endif
   bool up = WiFi.status() == WL_CONNECTED;
 
   if (up) {
     disconnectedSince = 0;
     if (!connectedSince) {
       connectedSince = millis();
-      Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
+      Dbg.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
       startMdns();
     }
     // the setup AP turns itself off 3 minutes after the station connected, once nobody uses it
@@ -118,6 +140,12 @@ bool apActive() { return apOn; }
 bool staConnected() { return WiFi.status() == WL_CONNECTED; }
 String apName() { return apSsid; }
 
+#ifdef ESP8266
+static const int AUTH_OPEN = ENC_TYPE_NONE;
+#else
+static const int AUTH_OPEN = WIFI_AUTH_OPEN;
+#endif
+
 String scanJson() {
   int n = WiFi.scanComplete();
   if (n == WIFI_SCAN_RUNNING) return "{\"running\":true}";
@@ -130,7 +158,7 @@ String scanJson() {
     if (i) s += ',';
     s += "{\"ssid\":\"" + jsonEscape(WiFi.SSID(i)) + "\",\"rssi\":" + String(WiFi.RSSI(i)) +
          ",\"ch\":" + String(WiFi.channel(i)) +
-         ",\"open\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "true" : "false") + "}";
+         ",\"open\":" + (WiFi.encryptionType(i) == AUTH_OPEN ? "true" : "false") + "}";
   }
   s += "]}";
   WiFi.scanDelete();

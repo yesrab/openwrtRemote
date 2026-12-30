@@ -1,20 +1,20 @@
 #include "console.h"
 #include "settings.h"
 #include "util.h"
-#include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
-#include <freertos/stream_buffer.h>
+#include "compat.h"
+#ifndef ESP8266
 #include <driver/gpio.h>
+#endif
 
 // ---------------------------------------------------------------------------
 // Helper script installed into the ONU's /tmp (RAM) on every new session.
 // Keep it free of TAB characters (the interactive ash line editor would try to
 // complete them) and keep lines short: busybox line editing is capped at 512.
 // ---------------------------------------------------------------------------
-#define HELPER_VER "OWR7"
-static const char HELPER[] = R"SH(#!/bin/sh
-# OpenWrt Remote helper, installed by the ESP32 serial bridge (lives in RAM)
-V=OWR7
+#define HELPER_VER "OWR12"
+static const char HELPER[] PROGMEM = R"SH(#!/bin/sh
+# OpenWrt Remote helper, installed by the ESP serial bridge (lives in RAM)
+V=OWR12
 D=/tmp/owr
 mkdir -p $D
 if [ ! -f $D/uc ]; then
@@ -36,9 +36,53 @@ dec() {
     printf "$(sed 's/../\\x&/g' "$1")"
   fi
 }
-req() {
-  trap '' PIPE
-  dec $D/q > $D/qr
+cgi() {
+  # images without nc (XZ000-G3 v2): run LuCI's CGI and read its static files directly.
+  # /ubus answers 404, LuCI then uses its own admin/ubus route
+  : > $D/r
+  H=$(awk '{n+=length($0)+1} /^\r?$/{print n; exit}' $D/qr)
+  tail -c +$((H+1)) $D/qr > $D/qb
+  head -c $H $D/qr | tr -d '\r' > $D/qh
+  read -r M U X < $D/qh
+  P=${U%%\?*}
+  Q=
+  [ "$P" = "$U" ] || Q=${U#*\?}
+  P=$(printf '%b' "$(echo "$P" | sed 's/%\(..\)/\\x\1/g')")
+  S=${P#/cgi-bin/}
+  S=/cgi-bin/${S%%/*}
+  case "$P" in
+  *..*) ;;
+  /cgi-bin/*)
+    if [ -f "/www$S" ] && [ -x "/www$S" ]; then
+      (
+        while IFS= read -r L; do
+          K=$(echo "${L%%:*}" | tr 'a-z-' 'A-Z_')
+          case "$K" in ''|*[!A-Z0-9_]*) continue ;; esac
+          L=${L#*:}
+          L=${L# }
+          export "HTTP_$K=$L"
+          case "$K" in CONTENT_TYPE|CONTENT_LENGTH) export "$K=$L" ;; esac
+        done < $D/qh
+        export REQUEST_METHOD="$M" REQUEST_URI="$U" QUERY_STRING="$Q" SCRIPT_NAME="$S" PATH_INFO="${P#$S}"
+        export GATEWAY_INTERFACE=CGI/1.1 SERVER_PROTOCOL=HTTP/1.0 REMOTE_ADDR=127.0.0.1
+        exec "/www$S" < $D/qb
+      ) > $D/c 2>/dev/null
+      if [ -s $D/c ]; then
+        X=$(awk '/^\r?$/{exit} /^Status:/{sub(/^Status: */,""); sub(/\r$/,""); print; exit}' $D/c)
+        printf 'HTTP/1.0 %s\r\n' "${X:-200 OK}" > $D/r
+        cat $D/c >> $D/r
+      fi
+    fi ;;
+  /luci-static/*)
+    if [ -f "/www$P" ]; then
+      printf 'HTTP/1.0 200 OK\r\n\r\n' > $D/r
+      cat "/www$P" >> $D/r
+    fi ;;
+  esac
+  [ -s $D/r ] || printf 'HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\n\r\nnot found\n' > $D/r
+  rm -f $D/qb $D/qh $D/c
+}
+ncreq() {
   # minimal busybox nc quits at end of input, before the reply: keep its input open
   # through a fifo until uhttpd closes the connection (watchdog: 45 s)
   rm -f $D/f
@@ -53,6 +97,11 @@ req() {
   exec 3>&-
   kill $W 2>/dev/null
   rm -f $D/f
+}
+req() {
+  trap '' PIPE
+  dec $D/q > $D/qr
+  if command -v nc >/dev/null 2>&1; then ncreq "$1"; else cgi; fi
   H=$(awk '{n+=length($0)+1} /^\r?$/{print n; exit}' $D/r)
   [ -z "$H" ] && H=$(wc -c < $D/r)
   head -c $H $D/r > $D/h
@@ -67,10 +116,19 @@ req() {
   rm -f $D/q $D/qr $D/r $D/h $D/br $D/b
 }
 put() {
+  # $1 file, $2 new|app, $3 b64|hex, $4 offset of this piece, $5 its size: with these two a piece
+  # that got lost or arrived twice is noticed and can simply be sent again
   if [ "$3" = b64 ]; then
     ucode -e 'print(b64dec(trim(require("fs").readfile(ARGV[0]) ?? "")));' $D/up > $D/upd
   else
     dec $D/up > $D/upd
+  fi
+  if [ -n "$5" ]; then
+    X=$(wc -c < $D/upd)
+    [ "$X" -eq "$5" ] || { echo "piece damaged: $X of $5 bytes"; return 3; }
+    X=$(cat "$1" 2>/dev/null | wc -c)
+    if [ "$2" = app ] && [ "$X" -lt "$4" ]; then echo "file on the ONU is too short: $X of $4 bytes"; return 4; fi
+    if [ "$2" = app ] && [ "$X" -gt "$4" ]; then dd if=/dev/null of="$1" bs=1 seek="$4" 2>/dev/null; fi
   fi
   if [ "$2" = new ]; then cat $D/upd > "$1"; else cat $D/upd >> "$1"; fi
   R=$?
@@ -112,11 +170,32 @@ pack() {
   echo "@@E"
 }
 link() {
-  for i in lan1 lan2 pon0 br-lan; do
+  for i in lan lan1 lan2 pon0 br-lan; do
     d=/sys/class/net/$i
     [ -d $d ] || continue
     echo "$i $(cat $d/operstate) $(cat $d/carrier 2>/dev/null || echo -) $(cat $d/speed 2>/dev/null || echo -) $(cat $d/duplex 2>/dev/null || echo -) $(cat $d/statistics/rx_bytes) $(cat $d/statistics/tx_bytes) $(cat $d/address)"
   done
+}
+ev() {
+  # what can change by hand: fibre and LAN plugs. Read every few seconds, so keep it cheap
+  { ubus call omci.agent status '{"device":0}' || ubus call omci.agent status; ubus call xpon.public status; } 2>/dev/null |
+    grep -E '"(state|bosa_rx_power_nw|bosa_temperature_mc|rx_nw|temp_mc)":'
+  for i in lan lan1 lan2; do
+    [ -d /sys/class/net/$i ] || continue
+    X= Y=
+    read -r X 2>/dev/null < /sys/class/net/$i/carrier
+    read -r Y 2>/dev/null < /sys/class/net/$i/speed
+    echo "LAN $i ${X:-0} ${Y:-0}"
+  done
+}
+oled() {
+  # the few values the display shows
+  ev
+  read -r X Y < /proc/uptime
+  echo "UP ${X%.*}"
+  read -r X Y < /proc/loadavg
+  echo "LOAD $X"
+  awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{print "MEM", t, a}' /proc/meminfo
 }
 status() {
   echo "##board"; ubus call system board 2>/dev/null
@@ -129,26 +208,51 @@ status() {
   return 0
 }
 case "$1" in
-  ver) [ -n "$UC" ] && echo "$V b64" || echo "$V hex" ;;
+  ver) [ -n "$UC" ] && X=b64 || X=hex; echo "$V $X $(cat /tmp/sysinfo/board_name 2>/dev/null)" ;;
   req) req "$2" ;;
-  put) put "$2" "$3" "$4" ;;
+  put) put "$2" "$3" "$4" "$5" "$6" ;;
+  crc) gzip -1 -c "$2" | tail -c 8 | hexdump -v -e '8/1 "%02x"'; echo ;;
   get) get "$2" ;;
   status) status ;;
+  oled) oled ;;
+  ev) ev ;;
   links) link ;;
   pack) pack "$2" "$3" ;;
 esac
 )SH";
 
+#ifdef ESP8266
+static HardwareSerial& U = Serial;
+
+// The core dumps every crash to UART0, which here is a root shell on the ONU. Once the console is
+// up, the first thing the crash handler does (installing its putc) turns the TX pin into a plain
+// GPIO idling high, so the dump goes nowhere. Linked with -Wl,--wrap=ets_install_putc1.
+// The SDK also calls this during early boot, before flash is mapped and maybe before .bss is
+// cleared: it must stay in IRAM, touch only registers and ROM, and trust nothing but the magic.
+static const uint32_t TX_GUARD_MAGIC = 0x4f575238;
+static volatile uint32_t txGuard = 0;
+extern "C" void __real_ets_install_putc1(void (*fn)(char));
+extern "C" void IRAM_ATTR __wrap_ets_install_putc1(void (*fn)(char)) {
+  if (txGuard == TX_GUARD_MAGIC) {
+    static_assert(DEFAULT_ONU_TX_PIN == 15, "GPF15 below is the TX pin's mux register");
+    GPOS = 1 << DEFAULT_ONU_TX_PIN;  // level first, then enable, then take the pin from the UART
+    GPES = 1 << DEFAULT_ONU_TX_PIN;
+    GPF15 = GPFFS(GPFFS_GPIO(15));
+  }
+  __real_ets_install_putc1(fn);
+}
+#else
 static HardwareSerial& U = Serial1;
+#endif
 
 // "luna-gpon: [PON-011] dying gasp interrupt" (old images) or "rtl960x-pon ...: power is failing"
-// (rtl9601 releases): the ONU lost power (its capacitors give it a few ms to say so). Scanned on every byte read, also in the middle of jobs.
+// (rtl9601 releases) or "GPON dying-gasp interrupt" (TP-Link XZ000-G3): the ONU lost power (its capacitors give it a few ms to say so). Scanned on every byte read, also in the middle of jobs.
 static volatile uint32_t gaspAt = 0;
 static volatile uint32_t gaspCount = 0;
 static void gaspScan(char c) {
-  static const char* const pats[] = {"dying gasp", "power is failing"};
-  static uint8_t pos[2] = {0, 0};
-  for (int i = 0; i < 2; i++) {
+  static const char* const pats[] = {"dying gasp", "power is failing", "dying-gasp interrupt"};
+  static uint8_t pos[3] = {0, 0, 0};
+  for (int i = 0; i < 3; i++) {
     const char* pat = pats[i];
     uint8_t& k = pos[i];
     if (c == pat[k]) {
@@ -165,6 +269,10 @@ static void gaspScan(char c) {
 
 static int rd() {
   int c = U.read();
+#ifdef ESP8266
+  static uint8_t n = 0;
+  if (c >= 0 && !++n) yield();  // a long burst must not starve Wi-Fi or trip the watchdog
+#endif
   if (c >= 0) gaspScan((char)c);
   return c;
 }
@@ -187,6 +295,7 @@ static const char* volatile stateStr = "unknown";
 static volatile uint32_t quietUntil = 0;
 static uint32_t jobsOk = 0, jobsFailed = 0;  // written by the console task only
 static char lastErr[96] = "";
+static char onuBoard[48] = "";  // OpenWrt board name, e.g. "tplink,xz000-g3-v2"; known after the first session
 static volatile bool rawOn = false;
 static volatile bool catching = false;
 static volatile bool catchSpam = false;
@@ -194,7 +303,11 @@ static volatile bool catchReboot = false;
 static volatile uint32_t catchUntil = 0;
 static uint32_t nextId = 1;
 
+#ifdef ESP8266
+static const int QLEN = 10;
+#else
 static const int QLEN = 24;
+#endif
 static void setErr(const String& e);
 
 // ---- UART link detection ----------------------------------------------------
@@ -207,6 +320,7 @@ static uint32_t nextPoke = 4000;
 static volatile uint8_t garbledPct = 0;
 static uint16_t gTotal = 0, gBad = 0;
 
+#ifndef ESP8266
 static bool probePin(int pin) {
   gpio_num_t p = (gpio_num_t)pin;
   gpio_pullup_dis(p);
@@ -222,6 +336,10 @@ static bool probePin(int pin) {
   return high >= 2;
 }
 static bool probeLine() { return probePin(cfg.rxPin); }
+#else
+// no pull-down on the ESP8266: an open wire can't be told from an idle one, so never claim "unplugged"
+static bool probeLine() { return true; }
+#endif
 
 // ---- reversed TX/RX detection -------------------------------------------------
 // wiring: 0 unknown, 1 normal (ONU answered on the configured pins), 2 reversed (answered only
@@ -232,6 +350,7 @@ static uint32_t lastTxProbe = 0;
 static uint32_t nextAutoDetect = 6000;
 static uint8_t autoDetectFails = 0;
 
+#ifndef ESP8266
 // Our TX pin, released for a moment: is something else driving it? (only called while RX
 // floats, so in correct wiring the ONU is off/unplugged and the glitch reaches nobody)
 static bool probeTxDriven() {
@@ -249,12 +368,19 @@ static void restorePins() {
   gpio_set_drive_capability((gpio_num_t)cfg.rxPin, GPIO_DRIVE_CAP_2);
 }
 
+#else  // UART pins are fixed: nothing to probe or to swap
+static bool probeTxDriven() { return false; }
+static void restorePins() {}
+#endif
+
 // press Enter using the given pins and listen for anything coming back
 static bool answersOn(int rx, int tx, bool weak) {
   U.flush();
+#ifndef ESP8266
   U.setPins(rx, tx);
   // weakest drive: if this guess is wrong we'd be pushing against the ONU's TX output
   if (weak) gpio_set_drive_capability((gpio_num_t)tx, GPIO_DRIVE_CAP_0);
+#endif
   vTaskDelay(pdMS_TO_TICKS(20));
   while (rd() >= 0) {
   }
@@ -282,6 +408,10 @@ static String detectWiring(bool allowFix) {
     lastRx = millis();
     return "ok: the ONU answers on RX=GPIO" + String(rx) + " TX=GPIO" + String(tx);
   }
+#ifdef ESP8266
+  wiring = 0;
+  return "no answer: TX/RX swapped (swap the wires, the ESP8266 can't do it in software), ONU off, still booting, GND missing or wrong baud";
+#else
   bool rev = answersOn(tx, rx, true);
   restorePins();
   if (!rev) {
@@ -303,6 +433,7 @@ static String detectWiring(bool allowFix) {
     return "reversed wiring: fixed in software, now RX=GPIO" + String(cfg.rxPin) + " TX=GPIO" + String(cfg.txPin);
   }
   return "reversed wiring: the ONU answers only with TX/RX swapped (swap the wires or press 'swap pins')";
+#endif
 }
 
 static void updateLine(bool force) {
@@ -493,15 +624,16 @@ static bool execWrapped(const String& cmd, uint32_t timeoutMs, const std::functi
 static bool deployHelper(String& err) {
   sendPre("rm -rf /tmp/owr; cat > /tmp/owr.sh <<'OWREOF'");
   const char* p = HELPER;
-  while (*p) {
-    const char* nl = strchr(p, '\n');
-    size_t len = nl ? (size_t)(nl - p) : strlen(p);
-    String line;
-    line.concat(p, len);
+  String line;
+  while (char c = (char)pgm_read_byte(p++)) {  // byte access: PROGMEM on the ESP8266
+    if (c != '\n') {
+      line += c;
+      continue;
+    }
     sendPre(line);
-    if (!nl) break;
-    p = nl + 1;
+    line = "";
   }
+  if (line.length()) sendPre(line);
   sendPre("OWREOF");
   return true;
 }
@@ -517,7 +649,10 @@ static bool initSession(String& err) {
     if (!execWrapped("sh /tmp/owr.sh ver 2>/dev/null", 8000, cap, code, err)) return false;
     out.trim();
     if (out.startsWith(HELPER_VER)) {
-      b64Mode = out.endsWith("b64");
+      // "OWR8 b64 tplink,xz000-g3-v2"
+      int sp = out.indexOf(' '), sp2 = out.indexOf(' ', sp + 1);
+      b64Mode = out.substring(sp + 1).startsWith("b64");
+      strlcpy(onuBoard, sp2 > 0 ? out.substring(sp2 + 1).c_str() : "", sizeof(onuBoard));
       sessionReady = true;
       return true;
     }
@@ -646,7 +781,11 @@ static void runJobInner(Job* j) {
       stateStr = "helper failed";
       break;
     }
+    if (j->prep) j->prep(j);
     for (auto& l : j->pre) sendPre(l);
+#ifdef ESP8266
+    if (j->prep) std::vector<String>().swap(j->pre);  // typed: free it before the answer comes in
+#endif
 
     j->out = "";
     j->truncated = false;
@@ -703,12 +842,13 @@ static void swallowFlush(uint8_t* obuf, size_t& olen) {
   swallowUntil = 0;
 }
 
-static void consoleTask(void*) {
+// one round of the console loop: a task on the ESP32, called from loop() on the ESP8266
+static void consoleStep() {
   static uint8_t obuf[1024];
   static uint8_t ibuf[256];
-  size_t olen = 0;
-  uint32_t lastFlush = millis();
-  for (;;) {
+  static size_t olen = 0;
+  static uint32_t lastFlush = millis();
+  {
     Job* j = nullptr;
     if (xQueueReceive(jobQ, &j, 0) == pdTRUE && j) {
       if (olen && termOut) termOut(obuf, olen);
@@ -716,7 +856,7 @@ static void consoleTask(void*) {
       runJob(j);
       swallowUntil = millis() + 400;  // the shell prints a fresh prompt after every hidden job: keep it off the terminal
       slen = 0;
-      continue;
+      return;
     }
 
     bool idle = true;
@@ -813,7 +953,7 @@ static void consoleTask(void*) {
           (int32_t)(millis() - nextAutoDetect) > 0 && (int32_t)(quietUntil - millis()) <= 0 &&
           (!termClients || termClients() == 0)) {
         String v = detectWiring(cfg.autoSwap);
-        Serial.println("[uart] " + v);
+        Dbg.println("[uart] " + v);
         autoDetectFails = wiring == 1 ? 0 : (autoDetectFails < 6 ? autoDetectFails + 1 : 6);
         nextAutoDetect = millis() + 30000UL * (1 + autoDetectFails * 2);  // back off while nobody answers
       }
@@ -835,16 +975,32 @@ static void consoleTask(void*) {
   }
 }
 
+#ifndef ESP8266
+static void consoleTask(void*) {
+  for (;;) consoleStep();
+}
+#endif
+
 namespace Console {
 
 void begin() {
   flashMx = xSemaphoreCreateMutex();
   jobQ = xQueueCreate(QLEN, sizeof(Job*));
   doneQ = xQueueCreate(QLEN + 4, sizeof(Job*));
+#ifdef ESP8266
+  termIn = xStreamBufferCreate(1024, 1);
+  // The receive interrupt keeps running during flash writes (it lives in IRAM), so this only has to
+  // cover the time loop() is away: 4 KB = 350 ms at 115200, a flash erase takes about 100 ms.
+  U.setRxBufferSize(4096);
+  U.begin(cfg.baud);
+  U.swap();  // RX=GPIO13 TX=GPIO15
+  txGuard = TX_GUARD_MAGIC;
+#else
   termIn = xStreamBufferCreate(2048, 1);
   U.setRxBufferSize(16384);
   U.begin(cfg.baud, SERIAL_8N1, cfg.rxPin, cfg.txPin);
   xTaskCreate(consoleTask, "console", 8192, nullptr, 2, nullptr);
+#endif
 }
 
 bool submit(Job* job, String* why) {
@@ -875,6 +1031,9 @@ bool submit(Job* job, String* why) {
 }
 
 void loopTick() {
+#ifdef ESP8266
+  consoleStep();
+#endif
   Job* j = nullptr;
   while (xQueueReceive(doneQ, &j, 0) == pdTRUE) {
     if (j->done) j->done(j);
@@ -897,6 +1056,7 @@ bool helperB64() { return b64Mode; }
 String wiringDetect(bool allowFix) { return detectWiring(allowFix); }
 
 void swapPins() {
+#ifndef ESP8266
   int t = cfg.rxPin;
   cfg.rxPin = cfg.txPin;
   cfg.txPin = t;
@@ -905,6 +1065,7 @@ void swapPins() {
   swapFixed = !swapFixed;
   wiring = 0;
   sessionReady = false;
+#endif
 }
 
 bool lineProbe() {
@@ -943,8 +1104,13 @@ void cancelCatch() {
   catchSpam = false;
 }
 
+const char* stateName() { return stateStr; }
+const char* linkName() { return linkState(); }
+const char* boardName() { return onuBoard; }
+uint32_t gaspTime() { return gaspAt; }
 uint32_t activityAt() { return busy ? millis() : actAt; }
 bool jobRunning() { return busy; }
+bool termUsed(uint32_t ms) { return termClients && termClients() > 0 && lastTermInput && millis() - lastTermInput < ms; }
 bool flashTry() { return flashMx && xSemaphoreTake(flashMx, 0) == pdTRUE; }
 void flashEnd() { xSemaphoreGive(flashMx); }
 bool idle() {
@@ -963,6 +1129,7 @@ String statusJson() {
   s += sessionReady ? "true" : "false";
   s += ",\"transfer\":\"";
   s += b64Mode ? "base64" : "hex";
+  s += "\",\"onu\":\"" + jsonEscape(onuBoard);
   s += "\",\"ok\":";
   s += jobsOk;
   s += ",\"failed\":";

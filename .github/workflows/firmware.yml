@@ -1,0 +1,130 @@
+# Builds the firmware for both boards on every push and pull request.
+# A tag such as v1.4.0 also publishes a release:   git tag v1.4.0 && git push origin v1.4.0
+name: firmware
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - env: esp32c3
+            board: esp32c3-supermini
+          - env: nodemcuv2
+            board: esp8266-nodemcu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.env }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Check the web UI and the ONU helper
+        run: python tools/check.py
+
+      # the pioarduino build of PlatformIO: the ESP32 platform needs it
+      - name: Install PlatformIO
+        run: pip install pioarduino
+
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            v="${GITHUB_REF_NAME#v}"
+            if ! printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+              echo "::error::tag $GITHUB_REF_NAME is not like v1.2.3"
+              exit 1
+            fi
+            echo "PLATFORMIO_BUILD_FLAGS='-DFW_VERSION=\"$v\"'" >> "$GITHUB_ENV"
+          else
+            v="$(sed -n 's/^#define FW_VERSION "\(.*\)"/\1/p' src/web.cpp)-$(git rev-parse --short HEAD)"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: pio run -e ${{ matrix.env }}
+
+      - name: Collect the images
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: openwrt-remote-${{ matrix.board }}
+          DIR: .pio/build/${{ matrix.env }}
+        run: |
+          mkdir dist
+          cp "$DIR/firmware.bin" "dist/$NAME-$VERSION.bin"
+          # ESP32 only: bootloader, partition table and app in one file, for the first flash over USB
+          if [ -f "$DIR/firmware.factory.bin" ]; then
+            cp "$DIR/firmware.factory.bin" "dist/$NAME-$VERSION-factory.bin"
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            grep -aqF "$VERSION" "$DIR/firmware.bin"   # the tag's version is really in the image
+          fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.board }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum *.bin > SHA256SUMS
+          v="${TAG#v}"
+          cat > ../notes.md <<NOTES
+          | File | For |
+          |---|---|
+          | \`openwrt-remote-esp32c3-supermini-$v.bin\` | ESP32-C3: update in *Setup → firmware update* |
+          | \`openwrt-remote-esp32c3-supermini-$v-factory.bin\` | ESP32-C3: first flash over USB, at address 0x0 |
+          | \`openwrt-remote-esp8266-nodemcu-$v.bin\` | ESP8266 NodeMCU: update, and first flash over USB at address 0x0 |
+
+          Updates keep all settings. First flash: \`esptool --port COM3 write_flash 0x0 <file>\`
+
+          Independent project, not affiliated with or endorsed by TP-Link, V-SOL or OpenWrt. Names and logos are
+          trademarks of their owners and only show which ONU is connected. No warranty, use at your own risk.
+          NOTES
+          pre=""
+          case "$v" in *-*) pre="--prerelease" ;; esac
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber   # the workflow was run again
+          else
+            gh release create "$TAG" * --verify-tag --title "OpenWrt Remote $v" --notes-file ../notes.md --generate-notes $pre
+          fi

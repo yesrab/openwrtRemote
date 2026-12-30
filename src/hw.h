@@ -14,5 +14,6 @@ void loop();
 bool press(uint32_t ms, String* why);
 void down();     // hold until up() (auto-release after 15 s)
 void up();
+uint32_t heldByHand();  // ms the ONU's own button has been down, 0 = not pressed (or pressed by us)
 String buttonJson();
 }  // namespace Hw

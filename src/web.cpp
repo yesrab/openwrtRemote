@@ -1,13 +1,16 @@
 #include "web.h"
 #include <ESPAsyncWebServer.h>
-#include <LittleFS.h>
-#include <Update.h>
-#include <Preferences.h>
-#include <SHA2Builder.h>
+#ifdef ESP8266
+#include <ESP8266WiFi.h>
+#else
 #include <WiFi.h>
+#endif
+#include "compat.h"
 #include "console.h"
 #include "proxy.h"
 #include "hw.h"
+#include "oled.h"
+#include "upgrade.h"
 #include "settings.h"
 #include "util.h"
 #include "web_ui.h"
@@ -20,7 +23,15 @@ static uint32_t rebootAt = 0;
 static bool updateOk = false;
 
 #ifndef FW_VERSION
-#define FW_VERSION "1.2.1"
+#define FW_VERSION "1.4.0"
+#endif
+
+#ifdef ESP8266
+static const size_t PUSH_BUF = 4 * 1024;    // largest /api/push body accepted
+static const size_t PUSH_CHUNK = 2 * 1024;  // what the web UI sends per call
+#else
+static const size_t PUSH_BUF = 16 * 1024;
+static const size_t PUSH_CHUNK = 12 * 1024;
 #endif
 
 // Login: a cookie session from the login page (POST /api/login). Basic auth is still accepted so
@@ -30,21 +41,13 @@ static bool updateOk = false;
 static String sessSecret;
 static uint32_t loginFails = 0, loginLockUntil = 0;
 
-static String sha256hex(const String& in) {
-  SHA256Builder b;
-  b.begin();
-  b.add((const uint8_t*)in.c_str(), in.length());
-  b.calculate();
-  return b.toString();
-}
-
 static void loadSecret(bool rotate) {
   Preferences p;
   p.begin("owrs", false);
   sessSecret = rotate ? "" : p.getString("sec", "");
   if (sessSecret.length() < 32) {
     char b[33];
-    for (int i = 0; i < 4; i++) sprintf(b + i * 8, "%08lx", (unsigned long)esp_random());
+    for (int i = 0; i < 4; i++) sprintf(b + i * 8, "%08lx", (unsigned long)randomWord());
     sessSecret = b;
     p.putString("sec", sessSecret);
   }
@@ -135,8 +138,21 @@ static bool checkAuth(AsyncWebServerRequest* r) {
   return false;
 }
 
-static void sendJson(AsyncWebServerRequest* r, int code, const String& body) {
+static void sendJson(AsyncWebServerRequest* r, int code, String body) {
+#ifdef ESP8266
+  // hand the string over instead of letting the server copy it: command output can be 7 KB
+  auto b = std::make_shared<String>(std::move(body));
+  AsyncWebServerResponse* resp =
+      r->beginResponse("application/json", b->length(), [b](uint8_t* buf, size_t maxLen, size_t index) -> size_t {
+        if (index >= b->length()) return 0;
+        size_t n = std::min<size_t>(b->length() - index, maxLen);
+        memcpy(buf, b->c_str() + index, n);
+        return n;
+      });
+  resp->setCode(code);
+#else
   AsyncWebServerResponse* resp = r->beginResponse(code, "application/json", body);
+#endif
   resp->addHeader("Cache-Control", "no-store");
   r->send(resp);
 }
@@ -148,8 +164,12 @@ static String jobJson(Job* j) {
   s += j->exitCode;
   s += ",\"truncated\":";
   s += j->truncated ? "true" : "false";
-  s += ",\"err\":\"" + jsonEscape(j->err) + "\",\"out\":\"" + jsonEscape(j->out) + "\"}";
-  return s;
+  s += ",\"err\":\"" + jsonEscape(j->err) + "\",\"out\":\"";
+  String o = jsonEscape(j->out);
+  j->out = String();  // one copy at a time: heap is tight on the ESP8266
+  o = s + o;
+  o += "\"}";
+  return o;
 }
 
 // POST /api/exec  cmd=<shell command>&timeout=<s>&bg=1
@@ -190,9 +210,13 @@ static void handlePush(AsyncWebServerRequest* r) {
     return;
   }
   if (len && !r->_tempObject) {
-    sendJson(r, 413, "{\"ok\":false,\"err\":\"chunk too large (max 16 KB)\"}");
+    sendJson(r, 413, "{\"ok\":false,\"err\":\"chunk too large (max " + String((unsigned)(PUSH_BUF / 1024)) + " KB)\"}");
     return;
   }
+  long at = r->hasParam("at") ? r->getParam("at")->value().toInt() : 0;
+  long total = r->hasParam("total") ? r->getParam("total")->value().toInt() : 0;
+  Oled::web(path == Upgrade::IMAGE ? "Copying image" : "Sending file", path.substring(path.lastIndexOf('/') + 1), '*',
+            total > 0 ? (int)(100.0f * at / total) : -1);
   bool b64 = Console::helperB64();
   String enc = b64 ? b64Encode((const uint8_t*)r->_tempObject, len) : hexEncode((const uint8_t*)r->_tempObject, len);
   auto* j = new Job();
@@ -202,6 +226,7 @@ static void handlePush(AsyncWebServerRequest* r) {
   if (!len) j->pre.push_back(": >/tmp/owr/up");
   for (size_t i = 0; i < enc.length(); i += 380) j->pre.push_back("echo -n " + enc.substring(i, i + 380) + ">>/tmp/owr/up");
   j->cmd = "sh /tmp/owr.sh put " + shellQuote(path) + " " + mode + " " + (b64 ? "b64" : "hex");
+  if (r->hasParam("at")) j->cmd += " " + String(r->getParam("at")->value().toInt()) + " " + String((unsigned)len);
   AsyncWebServerRequestPtr ptr = r->pause();
   j->done = [ptr](Job* job) {
     auto rq = ptr.lock();
@@ -220,7 +245,7 @@ static void handlePush(AsyncWebServerRequest* r) {
 }
 
 static void storeBody(AsyncWebServerRequest* r, uint8_t* data, size_t len, size_t index, size_t total) {
-  if (total > 16 * 1024) return;
+  if (total > PUSH_BUF) return;
   if (index == 0) {
     if (r->_tempObject) free(r->_tempObject);
     r->_tempObject = malloc(total + 1);
@@ -244,14 +269,23 @@ static const char FAVICON_SVG[] PROGMEM =
     "<circle cx='48.5' cy='52.5' r='3' fill='#e8392c'/></svg>";
 
 static void sendFavicon(AsyncWebServerRequest* r) {
-  AsyncWebServerResponse* resp = r->beginResponse(200, "image/svg+xml", FAVICON_SVG);
+  AsyncWebServerResponse* resp = r->beginResponse(200, "image/svg+xml", (const uint8_t*)FAVICON_SVG, sizeof(FAVICON_SVG) - 1);
   resp->addHeader("Cache-Control", "public, max-age=604800");
   r->send(resp);
 }
 
+static String oledCfgJson() {
+  return String(",\"oledFlip\":") + (cfg.oledFlip ? "true" : "false") + ",\"clock12\":" + (cfg.clock12 ? "true" : "false") + ",\"oled\":" + String(cfg.oled) + ",\"sdaPin\":" + String(cfg.sdaPin) + ",\"sclPin\":" + String(cfg.sclPin) + ",\"oledBright\":" + String(cfg.oledBright) + ",\"oledNight\":" + String(cfg.oledNight) + ",\"nightFrom\":" + String(cfg.nightFrom) + ",\"nightTo\":" + String(cfg.nightTo) + ",\"oledSecs\":" + String(cfg.oledSecs) + ",\"oledPages\":" + String(cfg.oledPages) + ",\"tzMin\":" + String(cfg.tzMin);
+}
+
 static String infoJson() {
-  String s = "{\"fw\":\"" FW_VERSION "\",\"uptime\":";
+  String s = "{\"fw\":\"" FW_VERSION "\",\"board\":\"" BOARD_NAME "\",\"limits\":{\"push\":";
+  s += PUSH_CHUNK;
+  s += ",\"xfer\":";
+  s += Xfer::credit();
+  s += "},\"uptime\":";
   s += millis() / 1000;
+  s += ",\"reset\":\"" + jsonEscape(resetReason()) + "\"";
   s += ",\"heap\":";
   s += ESP.getFreeHeap();
   s += ",\"setupNeeded\":";
@@ -260,6 +294,7 @@ static String infoJson() {
   s += ",\"console\":" + Console::statusJson();
   s += ",\"proxy\":" + Proxy::statsJson();
   s += ",\"button\":" + Hw::buttonJson();
+  s += ",\"oled\":" + Oled::statusJson();
   s += ",\"cfg\":{\"hostname\":\"" + jsonEscape(cfg.hostname) + "\",\"adminUser\":\"" + jsonEscape(cfg.adminUser) +
        "\",\"adminPassSet\":" + (cfg.adminPass.length() ? "true" : "false") + ",\"onuUser\":\"" +
        jsonEscape(cfg.onuUser) + "\",\"onuPassSet\":" + (cfg.onuPass.length() ? "true" : "false") +
@@ -267,6 +302,7 @@ static String infoJson() {
        ",\"lowTxPower\":" + (cfg.lowTxPower ? "true" : "false") + ",\"quietKernel\":" +
        (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" + (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
        ",\"btnPin\":" + String(cfg.btnPin) + ",\"actLed\":" + (cfg.actLed ? "true" : "false") +
+       oledCfgJson() +
        ",\"ssid\":\"" + jsonEscape(cfg.ssid) + "\"}";
   s += "}";
   return s;
@@ -300,24 +336,61 @@ static void handleSettings(AsyncWebServerRequest* r) {
   if (r->hasParam("onuPassClear", true)) cfg.onuPass = "";
   String v;
   if (arg("baud", v) && v.toInt() >= 9600) cfg.baud = v.toInt();
+#ifndef ESP8266  // fixed pins there (an imported ESP32 backup may carry others)
   if (arg("rxPin", v)) cfg.rxPin = v.toInt();
   if (arg("txPin", v)) cfg.txPin = v.toInt();
+#endif
   if (arg("btnPin", v)) cfg.btnPin = v.length() ? v.toInt() : -1;
+  auto num = [&](const char* n, int& dst, int lo, int hi) {
+    if (arg(n, v) && v.length() && v.toInt() >= lo && v.toInt() <= hi) dst = v.toInt();
+  };
+  num("oled", cfg.oled, Oled::OFF, Oled::SSD1306);
+  num("sdaPin", cfg.sdaPin, 0, 48);
+  num("sclPin", cfg.sclPin, 0, 48);
+  num("oledBright", cfg.oledBright, 1, 3);
+  num("oledNight", cfg.oledNight, 0, 2);
+  num("nightFrom", cfg.nightFrom, 0, 1439);
+  num("nightTo", cfg.nightTo, 0, 1439);
+  num("oledSecs", cfg.oledSecs, 0, 600);
+  num("oledPages", cfg.oledPages, 1, 127);
+  num("tzMin", cfg.tzMin, -840, 840);
   if (r->hasParam("flags", true)) {  // checkboxes are only sent when ticked
     cfg.lowTxPower = r->hasParam("lowTxPower", true);
     cfg.quietKernel = r->hasParam("quietKernel", true);
     cfg.luciCache = r->hasParam("luciCache", true);
     cfg.autoSwap = r->hasParam("autoSwap", true);
     cfg.actLed = r->hasParam("actLed", true);
+    cfg.oledFlip = r->hasParam("oledFlip", true);
+    cfg.clock12 = r->hasParam("clock12", true);
   }
   if (!cfg.hostname.length()) cfg.hostname = "openwrt-remote";
   saveSettings();
   Console::forceRelogin();
+  Oled::web("Saved", "settings");
 
   bool reboot = cfg.ssid != oldSsid || cfg.wifiPass != oldPass || cfg.baud != oldBaud || cfg.rxPin != oldRx ||
                 cfg.txPin != oldTx || cfg.hostname != oldHost;
   if (reboot) rebootAt = millis() + 1500;
   sendJson(r, 200, String("{\"ok\":true,\"reboot\":") + (reboot ? "true" : "false") + "}");
+}
+
+static String updateError() {
+#ifdef ESP8266
+  return Update.getErrorString();
+#else
+  return Update.errorString();
+#endif
+}
+
+// ESP8266 and ESP32 images share the 0xE9 magic. The ESP32 updater checks the chip id itself, the
+// ESP8266 one doesn't and would flash a brick: look at the entry point, 0x4010xxxx there.
+static bool imageOk(const uint8_t* d, size_t len) {
+  if (len < 8 || d[0] != 0xE9) return false;
+#ifdef ESP8266
+  return d[7] == 0x40 && d[6] == 0x10;
+#else
+  return true;
+#endif
 }
 
 static void onWsEvent(AsyncWebSocket*, AsyncWebSocketClient* client, AwsEventType type, void* arg, uint8_t* data,
@@ -370,6 +443,7 @@ void begin() {
 
   server.on("/", HTTP_GET, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
+    Oled::web("Web opened", r->client()->remoteIP().toString());
     AsyncWebServerResponse* resp = r->beginResponse(200, "text/html", INDEX_HTML_GZ, INDEX_HTML_GZ_LEN);
     resp->addHeader("Content-Encoding", "gzip");
     resp->addHeader("Cache-Control", "no-cache");
@@ -401,25 +475,34 @@ void begin() {
       r->send(400, "text/plain", "bad path");
       return;
     }
+    Oled::web("Reading file", path.substring(path.lastIndexOf('/') + 1), '*');
     Proxy::pull(r, path);
   });
 
   // maintenance mode: raw=1 stops all automatic console use
   server.on("/api/mode", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
-    Console::setRawMode(r->hasParam("raw", true) && r->getParam("raw", true)->value() == "1");
+    bool raw = r->hasParam("raw", true) && r->getParam("raw", true)->value() == "1";
+    Console::setRawMode(raw);
+    Oled::web("Manual", raw ? "console is yours" : "off", raw ? '!' : 'v');
     sendJson(r, 200, "{\"ok\":true}");
   });
 
   server.on("/api/uboot/catch", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
+    if (Upgrade::active()) {
+      sendJson(r, 409, "{\"ok\":false,\"err\":\"the ONU is being upgraded\"}");
+      return;
+    }
     Console::catchUboot(r->hasParam("reboot", true));
+    Oled::web("U-Boot", r->hasParam("reboot", true) ? "restarting ONU" : "power-cycle   the ONU now", '*');
     sendJson(r, 200, "{\"ok\":true}");
   });
 
   server.on("/api/uboot/cancel", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
     Console::cancelCatch();
+    Oled::web("U-Boot", "cancelled", 'x');
     sendJson(r, 200, "{\"ok\":true}");
   });
 
@@ -469,6 +552,10 @@ void begin() {
     auto* j = new Job();
     j->raw = [j, swap, fix](HardwareSerial&) {
       if (swap) {
+#ifdef ESP8266
+        j->out = "the ESP8266's UART pins are fixed: swap the two wires instead";
+        return;
+#endif
         Console::swapPins();
         j->out = "swapped: now RX=GPIO" + String(cfg.rxPin) + " TX=GPIO" + String(cfg.txPin);
       } else {
@@ -501,6 +588,7 @@ void begin() {
                ",\"quietKernel\":" + (cfg.quietKernel ? "true" : "false") + ",\"luciCache\":" +
                (cfg.luciCache ? "true" : "false") + ",\"autoSwap\":" + (cfg.autoSwap ? "true" : "false") +
                ",\"btnPin\":\"" + String(cfg.btnPin) + "\",\"actLed\":" + (cfg.actLed ? "true" : "false") +
+               oledCfgJson() +
                ",\"fw\":\"" FW_VERSION "\"}";
     AsyncWebServerResponse* resp = r->beginResponse(200, "application/json", s);
     resp->addHeader("Content-Disposition", "attachment; filename=\"openwrt-remote-settings.json\"");
@@ -510,6 +598,7 @@ void begin() {
   server.on("/api/reboot", HTTP_POST, [](AsyncWebServerRequest* r) {
     if (!checkAuth(r)) return;
     rebootAt = millis() + 800;
+    Oled::web("Restarting", "this remote", '*');
     sendJson(r, 200, "{\"ok\":true}");
   });
 
@@ -518,6 +607,43 @@ void begin() {
     factoryReset();
     rebootAt = millis() + 800;
     sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/oled/next", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    Oled::next();
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  // what the web UI is doing: t = title, a = text, m = mark; or page = the display page of the opened tab
+  server.on("/api/oled/event", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    if (r->hasParam("page", true)) Oled::show(r->getParam("page", true)->value().toInt());
+    if (r->hasParam("t", true)) {
+      String m = r->hasParam("m", true) ? r->getParam("m", true)->value() : String("v");
+      Oled::web(r->getParam("t", true)->value().c_str(), r->hasParam("a", true) ? r->getParam("a", true)->value() : String(), m[0]);
+    }
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/time", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    if (r->hasParam("utc", true) && r->hasParam("tz", true))
+      Oled::setClock(strtoul(r->getParam("utc", true)->value().c_str(), nullptr, 10), r->getParam("tz", true)->value().toInt());
+    sendJson(r, 200, "{\"ok\":true}");
+  });
+
+  server.on("/api/sysupgrade", HTTP_GET, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    sendJson(r, 200, Upgrade::json());
+  });
+
+  server.on("/api/sysupgrade", HTTP_POST, [](AsyncWebServerRequest* r) {
+    if (!checkAuth(r)) return;
+    String why;
+    bool keep = !(r->hasParam("keep", true) && r->getParam("keep", true)->value() == "0");
+    bool ok = Upgrade::start(keep, &why);
+    sendJson(r, ok ? 200 : 503, ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
   });
 
   server.on("/api/relogin", HTTP_POST, [](AsyncWebServerRequest* r) {
@@ -532,11 +658,18 @@ void begin() {
     String a = r->hasParam("action", true) ? r->getParam("action", true)->value() : String("tap");
     String why;
     bool ok = true;
-    if (a == "down") Hw::down();
+    if (Upgrade::active() && a != "up") {  // a reset while flash is written could brick the ONU
+      ok = false;
+      why = "the ONU is being upgraded";
+    } else if (a == "down") Hw::down();
     else if (a == "up") Hw::up();
     else if (a == "factory") ok = Hw::press(7000, &why);
     else if (a == "press") ok = Hw::press(r->hasParam("ms", true) ? r->getParam("ms", true)->value().toInt() : 300, &why);
     else ok = Hw::press(300, &why);
+    if (!ok) Oled::web("Reset key", "refused", 'x');
+    else if (a == "tap") Oled::web("Rebooting", "the ONU", '*');
+    else if (a == "factory") Oled::web("Resetting", "ONU settings  are erased", '!');
+    else Oled::web("Reset key", a == "up" ? "released" : "held down", a == "up" ? 'v' : '!');
     sendJson(r, ok ? 200 : 400, ok ? "{\"ok\":true,\"button\":" + Hw::buttonJson() + "}"
                                    : "{\"ok\":false,\"err\":\"" + jsonEscape(why) + "\"}");
   });
@@ -554,14 +687,14 @@ void begin() {
     sendJson(r, 200, "{\"ok\":true}");
   });
 
-  // firmware update (OTA) - upload the .pio/build/esp32c3/firmware.bin
+  // firmware update (OTA) - upload the firmware.bin built for this board
   server.on(
       "/api/update", HTTP_POST,
       [](AsyncWebServerRequest* r) {
         if (!checkAuth(r)) return;
         bool ok = updateOk && !Update.hasError();
-        String err = Update.isRunning() || Update.hasError() ? String(Update.errorString())
-                                                             : String("not an app image: upload .pio/build/esp32c3/firmware.bin");
+        String err = Update.isRunning() || Update.hasError() ? updateError()
+                                                             : String("not an app image for this board: upload " FW_BIN_PATH);
         sendJson(r, ok ? 200 : 500, ok ? "{\"ok\":true}" : "{\"ok\":false,\"err\":\"" + jsonEscape(err) + "\"}");
         if (ok) rebootAt = millis() + 1500;
       },
@@ -569,19 +702,29 @@ void begin() {
         if (!authed(r)) return;
         if (index == 0) {
           updateOk = false;
-          Serial.printf("[ota] %s\n", filename.c_str());
+          Dbg.printf("[ota] %s\n", filename.c_str());
           // firmware.factory.bin / bootloader images would not boot from an app slot
           if (filename.indexOf("factory") >= 0 || filename.indexOf("bootloader") >= 0 ||
-              filename.indexOf("partitions") >= 0 || len < 1 || data[0] != 0xE9) {
-            Serial.println("[ota] rejected: not an app image (use firmware.bin)");
+              filename.indexOf("partitions") >= 0 || !imageOk(data, len)) {
+            Dbg.println("[ota] rejected: not an app image for this board (use firmware.bin)");
             return;
           }
-          if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) Update.printError(Serial);
+#ifdef ESP8266
+          Update.runAsync(true);  // we are in a network callback: the updater must not yield
+          size_t room = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+#else
+          size_t room = UPDATE_SIZE_UNKNOWN;
+#endif
+          if (!Update.begin(room, U_FLASH)) Update.printError(Dbg);
         }
-        if (Update.isRunning() && Update.write(data, len) != len) Update.printError(Serial);
+        if (Update.isRunning() && Update.write(data, len) != len) Update.printError(Dbg);
+        size_t total = r->contentLength();
+        int pct = Update.isRunning() && total ? (int)((index + len) * 100ULL / total) : -1;
+        Oled::updating(pct > 99 ? 99 : pct);
         if (final) {
           updateOk = Update.end(true);
-          if (!updateOk) Update.printError(Serial);
+          Oled::updating(updateOk ? 100 : -1);  // 100 stays on the display until the restart
+          if (!updateOk) Update.printError(Dbg);
         }
       });
 
@@ -616,7 +759,7 @@ void loop() {
     lastClean = millis();
   }
   if (rebootAt && (int32_t)(millis() - rebootAt) > 0) {
-    Serial.println("[sys] rebooting");
+    Dbg.println("[sys] rebooting");
     delay(100);
     ESP.restart();
   }
