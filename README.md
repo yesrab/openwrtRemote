@@ -310,3 +310,15 @@ git push origin v1.4.0
 ```
 
 The tag sets the version shown in the web UI. A tag such as `v1.5.0-rc1` becomes a pre-release.
+
+## Disclaimer
+
+This is an independent hobby project. It is not affiliated with, endorsed by or supported by TP-Link, V-SOL, the OpenWrt
+project or any other company named here.
+
+TP-Link, V-SOL and all other product names, logos and brands are trademarks of their respective owners. The TP-Link and
+V-SOL logos appear only on the optional display's boot screen, to show which ONU is connected. Rights holders who want a
+logo removed can open an issue.
+
+The software comes without any warranty. Flashing firmware or wiring to an ONU can damage it, void its warranty or
+interrupt your internet connection: use it at your own risk, and only on equipment you are allowed to modify.
